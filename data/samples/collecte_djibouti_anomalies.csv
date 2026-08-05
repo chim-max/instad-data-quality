@@ -1,0 +1,329 @@
+identifiant,region,sexe,age,date_collecte,statut,revenu,taille_menage
+DJ-0001,Arta,Femme,58.0,2025-04-08,Actif,63112.0,3.0
+DJ-0002,Arta,Homme,65.0,2025-10-14,Actif,404785.0,1.0
+DJ-0003,Ali Sabieh,Homme,19.0,2025-09-07,Actif,164629.0,9.0
+DJ-0004,Obock,Femme,44.0,2025-01-25,Inactif,285514.0,3.0
+DJ-0005,Ali Sabieh,Homme,70.0,2025-06-04,Retraité,112842.0,2.0
+DJ-0006,Dikhil,Femme,42.0,2025-01-24,Actif,238208.0,8.0
+DJ-0007,Djibouti,Femme,52.0,2025-11-20,Actif,248461.0,6.0
+DJ-0008,Djibouti,Homme,54.0,2025-11-08,Inactif,419398.0,5.0
+DJ-0009,Tadjourah,Femme,23.0,2025-08-21,Inactif,102953.0,6.0
+DJ-0010,Arta,Femme,23.0,2025-12-22,Étudiant,27460.0,2.0
+DJ-0011,Arta,Homme,56.0,2025-03-15,Inactif,330043.0,7.0
+DJ-0012,Dikhil,Homme,35.0,2025-04-27,Inactif,408935.0,1.0
+DJ-0013,Djibouti,Homme,24.0,2025-10-23,Étudiant,35093.0,6.0
+DJ-0014,Ali Sabieh,Femme,72.0,2025-03-08,Retraité,160285.0,9.0
+DJ-0015,Obock,Femme,27.0,2025-06-08,Étudiant,56155.0,3.0
+DJ-0016,Djibouti,Homme,62.0,2025-11-06,Retraité,52351.0,7.0
+DJ-0017,Tadjourah,Femme,56.0,2025-09-09,Actif,251728.0,9.0
+DJ-0018,Arta,Homme,73.0,2025-11-18,Actif,406664.0,5.0
+DJ-0019,Tadjourah,Homme,19.0,2025-08-01,Étudiant,38469.0,5.0
+DJ-0020,Djibouti,Femme,50.0,2025-11-17,Inactif,316171.0,10.0
+DJ-0021,Ali Sabieh,Homme,30.0,2025-10-11,Inactif,246038.0,8.0
+DJ-0022,Dikhil,Homme,19.0,2025-01-08,Actif,240306.0,10.0
+DJ-0023,Tadjourah,Homme,23.0,2025-09-25,Actif,433730.0,3.0
+DJ-0024,Obock,Femme,65.0,2025-04-18,Retraité,109483.0,4.0
+DJ-0025,Tadjourah,Femme,24.0,2025-02-08,Étudiant,48944.0,4.0
+DJ-0026,Obock,Homme,18.0,2025-10-08,Étudiant,77110.0,1.0
+DJ-0027,Djibouti,Homme,22.0,2025-06-03,Actif,170031.0,9.0
+DJ-0028,Ali Sabieh,Homme,28.0,2025-12-19,Étudiant,63624.0,10.0
+DJ-0029,Tadjourah,Homme,48.0,2025-02-04,Inactif,297974.0,7.0
+DJ-0030,Arta,Homme,73.0,2025-11-21,Retraité,162427.0,2.0
+DJ-0031,Ali Sabieh,Homme,70.0,2025-04-18,Retraité,68644.0,8.0
+DJ-0032,Tadjourah,Homme,65.0,2025-02-15,Retraité,113018.0,9.0
+DJ-0033,Obock,Homme,24.0,2025-02-25,Actif,391911.0,4.0
+DJ-0034,Ali Sabieh,Femme,75.0,2025-01-06,Retraité,166185.0,7.0
+DJ-0035,Dikhil,Femme,68.0,2025-12-24,Retraité,159277.0,9.0
+DJ-0036,Dikhil,Homme,64.0,2025-01-19,Retraité,89780.0,9.0
+DJ-0037,Obock,Femme,18.0,2025-09-28,Étudiant,6572.0,9.0
+DJ-0038,Djibouti,Homme,28.0,2025-02-20,Actif,316248.0,2.0
+DJ-0039,Djibouti,Homme,61.0,2025-10-20,Inactif,261694.0,1.0
+DJ-0040,Arta,Femme,57.0,2025-05-07,Actif,269794.0,6.0
+DJ-0041,Arta,Femme,24.0,2025-08-11,Étudiant,17154.0,2.0
+DJ-0042,Obock,Homme,63.0,2025-09-09,Retraité,59204.0,3.0
+DJ-0043,Dikhil,Femme,40.0,2025-03-15,Actif,178075.0,9.0
+DJ-0044,Djibouti,Femme,27.0,2025-11-04,Étudiant,69329.0,3.0
+DJ-0045,Arta,Homme,34.0,2025-05-10,Actif,,10.0
+DJ-0046,Obock,Femme,21.0,2025-05-28,Étudiant,34600.0,
+DJ-0047,Djibouti,Femme,68.0,2025-03-21,Retraité,51557.0,5.0
+DJ-0048,Djibouti,Homme,73.0,2025-12-05,Retraité,42534.0,9.0
+DJ-0049,Ali Sabieh,Femme,27.0,2025-03-02,Étudiant,72420.0,5.0
+DJ-0050,Ali Sabieh,Homme,41.0,2025-11-04,Actif,237595.0,6.0
+DJ-0051,Ali Sabieh,Homme,64.0,2025-07-01,Retraité,102059.0,3.0
+DJ-0052,Dikhil,Homme,24.0,2025-12-04,Étudiant,32527.0,7.0
+DJ-0053,Ali Sabieh,Homme,73.0,2025-08-12,Actif,296777.0,5.0
+DJ-0054,Djibouti,Homme,70.0,2025-07-11,Inactif,166876.0,5.0
+DJ-0055,Dikhil,Femme,73.0,2025-11-27,Actif,196341.0,9.0
+DJ-0056,Dikhil,Homme,39.0,2025-10-09,Actif,110472.0,1.0
+DJ-0057,Tadjourah,Homme,71.0,2025-07-19,Retraité,122228.0,4.0
+DJ-0058,Tadjourah,Homme,34.0,2025-09-26,Actif,421607.0,9.0
+DJ-0059,Tadjourah,Homme,61.0,2025-11-11,Inactif,240956.0,10.0
+DJ-0060,Dikhil,Femme,38.0,2025-11-14,Actif,427358.0,6.0
+DJ-0061,Ali Sabieh,Femme,26.0,2025-11-13,Étudiant,16683.0,3.0
+DJ-0062,Djibouti,Femme,24.0,2025-05-07,Étudiant,71819.0,7.0
+DJ-0063,Tadjourah,Homme,25.0,2025-09-16,Étudiant,57905.0,3.0
+DJ-0064,Obock,Femme,60.0,2025-02-27,Actif,198785.0,4.0
+DJ-0065,Ali Sabieh,Homme,21.0,2025-01-08,Étudiant,26100.0,8.0
+DJ-0066,Tadjourah,Homme,57.0,2025-12-23,Actif,288769.0,7.0
+DJ-0067,Arta,Homme,67.0,2025-02-25,Retraité,78684.0,7.0
+DJ-0068,Obock,Femme,32.0,2025-01-18,Inactif,414858.0,4.0
+DJ-0069,Ali Sabieh,Femme,,2025-11-17,Actif,289317.0,9.0
+DJ-0070,Tadjourah,Femme,25.0,2025-03-24,Étudiant,66162.0,8.0
+DJ-0071,Paris,Femme,21.0,2025-11-08,Étudiant,36347.0,5.0
+DJ-0072,Addis,Homme,46.0,2025-05-11,Actif,424103.0,6.0
+DJ-0073,Unknown,Homme,75.0,2025-07-23,Actif,122547.0,3.0
+DJ-0074,Nairobi,Femme,63.0,2025-06-18,Inactif,83674.0,8.0
+DJ-0075,xyz,Femme,44.0,2025-10-23,Actif,158440.0,1.0
+DJ-0076,Région X,Femme,75.0,2025-07-28,Retraité,41545.0,7.0
+DJ-0077,Ali Sabieh,Femme,52.0,2025-07-16,Inactif,305972.0,1.0
+DJ-0078,Arta,Homme,28.0,2025-08-05,Étudiant,52994.0,10.0
+DJ-0079,Obock,Homme,52.0,2025-02-21,Actif,256580.0,7.0
+DJ-0080,Dikhil,Femme,65.0,2025-06-07,Retraité,53181.0,8.0
+DJ-0081,Tadjourah,Femme,24.0,2025-02-16,Étudiant,36471.0,1.0
+DJ-0082,Ali Sabieh,Homme,65.0,2025-11-02,Actif,233480.0,1.0
+DJ-0083,Obock,Homme,33.0,2025-04-05,Inactif,60684.0,8.0
+DJ-0084,Ali Sabieh,Femme,60.0,2025-12-09,Actif,345682.0,6.0
+DJ-0085,Dikhil,Homme,28.0,2025-10-01,Actif,135860.0,5.0
+DJ-0086,Djibouti,Homme,72.0,2025-02-23,Retraité,91990.0,5.0
+DJ-0087,Djibouti,Femme,72.0,2025-09-14,Actif,346711.0,6.0
+DJ-0088,Tadjourah,Homme,18.0,2025-07-12,Étudiant,55057.0,8.0
+DJ-0089,Ali Sabieh,Femme,63.0,2025-10-26,Inactif,278320.0,9.0
+DJ-0090,Arta,Femme,74.0,2025-06-28,Retraité,154183.0,4.0
+DJ-0091,Tadjourah,Homme,71.0,32/01/2025,Actif,196238.0,10.0
+DJ-0092,Tadjourah,,70.0,2025-13-01,Retraité,47523.0,4.0
+DJ-0093,Obock,Femme,23.0,01-02-25,Étudiant,36655.0,9.0
+DJ-0094,Arta,Femme,30.0,not-a-date,Actif,176540.0,4.0
+DJ-0095,Djibouti,Homme,75.0,2025/02/30,Retraité,157486.0,7.0
+DJ-0096,Arta,Femme,62.0,2025-08-18,Inactif,210540.0,9.0
+DJ-0097,Arta,Femme,70.0,2025-05-10,Retraité,132225.0,5.0
+DJ-0098,Ali Sabieh,Femme,32.0,2025-02-24,Actif,428160.0,9.0
+DJ-0099,Ali Sabieh,Femme,66.0,2025-05-24,Inactif,150422.0,10.0
+DJ-0100,Dikhil,Homme,19.0,2025-06-06,Étudiant,25443.0,5.0
+DJ-0101,Djibouti,Homme,-3.0,2025-09-10,Inactif,193818.0,3.0
+DJ-0102,Obock,Femme,0.0,2025-08-16,Retraité,43215.0,8.0
+DJ-0103,,Femme,150.0,2025-02-27,Inactif,76936.0,2.0
+DJ-0104,Ali Sabieh,Homme,200.0,2025-10-10,Retraité,54053.0,2.0
+DJ-0105,Tadjourah,Homme,999.0,2025-09-13,Actif,342590.0,8.0
+DJ-0106,Dikhil,Homme,27.0,2025-10-24,Étudiant,56207.0,2.0
+DJ-0107,Ali Sabieh,Femme,66.0,2025-11-03,Inactif,377950.0,3.0
+DJ-0108,Djibouti,Homme,33.0,2025-01-14,Inactif,339402.0,8.0
+DJ-0109,Ali Sabieh,Femme,69.0,2025-12-10,Retraité,48556.0,8.0
+DJ-0110,Arta,Homme,22.0,2025-07-04,Inactif,188702.0,9.0
+DJ-0111,Ali Sabieh,Homme,32.0,2025-01-06,Inactif,5.0,5.0
+DJ-0112,Tadjourah,Femme,25.0,2025-12-13,Étudiant,12.0,5.0
+DJ-0113,Obock,Homme,74.0,2025-07-24,Retraité,2500000.0,6.0
+DJ-0114,Ali Sabieh,Homme,18.0,2025-11-27,Étudiant,3000000.0,5.0
+DJ-0115,Ali Sabieh,Femme,54.0,2025-09-21,Actif,4500000.0,8.0
+DJ-0116,Tadjourah,Femme,35.0,2025-02-16,Inactif,9999999.0,6.0
+DJ-0117,Ali Sabieh,Femme,23.0,2025-07-23,Étudiant,13710.0,8.0
+DJ-0118,Djibouti,Femme,,2025-05-11,Retraité,159229.0,2.0
+DJ-0119,Tadjourah,Homme,60.0,2025-04-17,Retraité,161104.0,6.0
+DJ-0120,Ali Sabieh,Femme,74.0,2025-09-05,Retraité,53529.0,5.0
+DJ-0121,Arta,Homme,25.0,2025-12-06,Retraité,47567.0,5.0
+DJ-0122,Tadjourah,Homme,70.0,2025-04-27,Étudiant,339538.0,2.0
+DJ-0123,Ali Sabieh,Femme,47.0,2025-12-10,Actif,389586.0,0.0
+DJ-0124,Tadjourah,Homme,24.0,2025-08-18,Actif,-5000.0,3.0
+DJ-0125,Obock,Homme,42.0,2025-02-09,Inactif,364246.0,7.0
+DJ-0126,Arta,Femme,18.0,2025-10-19,Étudiant,37072.0,8.0
+DJ-0127,Obock,Femme,73.0,2025-06-11,Inactif,284119.0,9.0
+DJ-0128,Ali Sabieh,Homme,,2025-10-13,Retraité,124352.0,4.0
+DJ-0129,Arta,Femme,61.0,2025-12-26,Retraité,,7.0
+DJ-0130,Djibouti,Homme,42.0,2025-09-19,Inactif,309694.0,6.0
+DJ-0131,Djibouti,Femme,73.0,2025-01-24,Actif,280847.0,3.0
+DJ-0132,Tadjourah,Femme,44.0,2025-06-20,Inactif,89231.0,7.0
+DJ-0133,Arta,Femme,59.0,2025-06-21,Actif,222262.0,8.0
+DJ-0134,Djibouti,Homme,73.0,2025-11-22,Actif,373726.0,5.0
+DJ-0135,Djibouti,Homme,32.0,2025-08-06,Actif,277526.0,5.0
+DJ-0136,Dikhil,Homme,75.0,2025-05-12,Actif,74112.0,6.0
+DJ-0137,Obock,Femme,45.0,2025-10-22,Inactif,178029.0,3.0
+DJ-0138,Obock,Femme,28.0,2025-10-22,Inactif,91402.0,4.0
+DJ-0139,Tadjourah,Femme,49.0,2025-08-09,Inactif,171733.0,1.0
+DJ-0140,Djibouti,Femme,69.0,2025-06-19,Retraité,81412.0,5.0
+DJ-0141,Dikhil,Homme,68.0,2025-07-28,Retraité,159756.0,8.0
+DJ-0142,Obock,Femme,24.0,2025-10-10,Inactif,249944.0,5.0
+DJ-0143,Obock,Homme,68.0,2025-10-24,Retraité,42122.0,8.0
+DJ-0144,Dikhil,Homme,21.0,2025-11-07,Étudiant,79569.0,10.0
+DJ-0145,Djibouti,Homme,34.0,2025-05-26,Inactif,379382.0,8.0
+DJ-0146,Dikhil,Femme,20.0,2025-12-14,Étudiant,11813.0,3.0
+DJ-0147,Dikhil,Femme,30.0,2025-03-09,Inactif,332805.0,8.0
+DJ-0148,Tadjourah,Homme,23.0,2025-03-25,Étudiant,15095.0,4.0
+DJ-0149,Tadjourah,Homme,71.0,2025-05-18,Retraité,63672.0,2.0
+DJ-0150,Obock,Femme,28.0,2025-11-12,Étudiant,34362.0,2.0
+DJ-0151,Djibouti,Femme,61.0,2025-10-08,Inactif,297189.0,2.0
+DJ-0152,Djibouti,Homme,69.0,2025-01-02,Retraité,147032.0,5.0
+DJ-0153,Ali Sabieh,Homme,49.0,2025-07-15,Actif,100956.0,6.0
+DJ-0154,Arta,Homme,64.0,2025-08-20,Retraité,148759.0,7.0
+DJ-0155,Dikhil,Homme,35.0,2025-08-15,Actif,411905.0,4.0
+DJ-0156,Obock,Femme,19.0,2025-01-13,Étudiant,48147.0,5.0
+DJ-0157,Djibouti,Homme,30.0,2025-11-21,Actif,288402.0,10.0
+DJ-0158,Ali Sabieh,Homme,19.0,2025-10-07,Actif,224854.0,2.0
+DJ-0159,Ali Sabieh,Homme,71.0,2025-06-25,Inactif,357433.0,3.0
+DJ-0160,Ali Sabieh,Homme,68.0,2025-09-09,Actif,195371.0,3.0
+DJ-0161,Djibouti,Femme,25.0,2025-04-19,Actif,119102.0,6.0
+DJ-0162,Djibouti,Homme,19.0,2025-12-14,Inactif,189129.0,9.0
+DJ-0163,Tadjourah,Femme,25.0,2025-09-19,Actif,299690.0,2.0
+DJ-0164,Djibouti,Femme,46.0,2025-08-21,Inactif,372493.0,1.0
+DJ-0165,Arta,Homme,72.0,2025-08-23,Retraité,151745.0,8.0
+DJ-0166,Obock,Homme,22.0,2025-02-05,Actif,218879.0,5.0
+DJ-0167,Obock,Femme,24.0,2025-08-17,Étudiant,78301.0,10.0
+DJ-0168,Djibouti,Homme,45.0,2025-07-15,Actif,417934.0,4.0
+DJ-0169,Tadjourah,Homme,25.0,2025-06-14,Étudiant,52262.0,6.0
+DJ-0170,Arta,Femme,23.0,2025-02-03,Étudiant,20006.0,2.0
+DJ-0171,Ali Sabieh,Homme,63.0,2025-10-18,Retraité,137687.0,9.0
+DJ-0172,Dikhil,Femme,39.0,2025-12-02,Actif,265382.0,5.0
+DJ-0173,Obock,Homme,23.0,2025-03-22,Étudiant,13579.0,8.0
+DJ-0174,Obock,Femme,32.0,2025-02-25,Actif,233560.0,5.0
+DJ-0175,Obock,Homme,54.0,2025-10-22,Inactif,274978.0,5.0
+DJ-0176,Arta,Femme,19.0,2025-06-12,Inactif,193272.0,1.0
+DJ-0177,Arta,Femme,29.0,2025-02-05,Inactif,346915.0,1.0
+DJ-0178,Tadjourah,Femme,23.0,2025-06-06,Inactif,247234.0,6.0
+DJ-0179,Djibouti,Homme,27.0,2025-03-06,Étudiant,78148.0,10.0
+DJ-0180,Tadjourah,Femme,21.0,2025-08-20,Actif,192660.0,8.0
+DJ-0181,Djibouti,Femme,21.0,2025-07-04,Étudiant,67154.0,5.0
+DJ-0182,Ali Sabieh,Femme,69.0,2025-10-02,Retraité,51905.0,1.0
+DJ-0183,Dikhil,Femme,21.0,2025-06-04,Étudiant,17987.0,1.0
+DJ-0184,Tadjourah,Homme,65.0,2025-09-18,Retraité,73865.0,6.0
+DJ-0185,Djibouti,Femme,61.0,2025-02-28,Retraité,154352.0,6.0
+DJ-0186,Dikhil,Homme,72.0,2025-07-01,Retraité,149495.0,6.0
+DJ-0187,Tadjourah,Homme,71.0,2025-04-14,Retraité,63102.0,10.0
+DJ-0188,Dikhil,Femme,43.0,2025-04-11,Actif,257495.0,3.0
+DJ-0189,Obock,Homme,22.0,2025-06-12,Actif,328189.0,3.0
+DJ-0190,Dikhil,Homme,33.0,2025-03-20,Actif,126778.0,3.0
+DJ-0191,Arta,Femme,66.0,2025-08-25,Actif,142875.0,10.0
+DJ-0192,Ali Sabieh,Femme,70.0,2025-02-16,Retraité,122873.0,8.0
+DJ-0193,Djibouti,Femme,22.0,2025-09-03,Étudiant,77518.0,5.0
+DJ-0194,Dikhil,Femme,61.0,2025-02-21,Retraité,54913.0,2.0
+DJ-0195,,Homme,74.0,2025-06-20,Retraité,50753.0,8.0
+DJ-0196,Tadjourah,Homme,50.0,2025-06-23,Inactif,82439.0,2.0
+DJ-0197,Ali Sabieh,Femme,50.0,2025-08-17,Inactif,,9.0
+DJ-0198,Dikhil,Femme,57.0,2025-07-14,Inactif,240787.0,6.0
+DJ-0199,Arta,Femme,61.0,2025-02-11,Actif,380766.0,2.0
+DJ-0200,Arta,Homme,69.0,2025-06-03,Retraité,106059.0,10.0
+DJ-0201,Dikhil,Femme,60.0,2025-03-20,Inactif,233406.0,2.0
+DJ-0202,Arta,Homme,70.0,2025-11-22,Retraité,73500.0,7.0
+DJ-0203,Dikhil,Homme,18.0,2025-04-11,Étudiant,47526.0,8.0
+DJ-0204,Ali Sabieh,Homme,30.0,2025-05-28,Inactif,122123.0,2.0
+DJ-0205,Dikhil,Homme,50.0,2025-10-13,Actif,397041.0,3.0
+DJ-0206,Obock,Homme,28.0,2025-12-15,Inactif,413250.0,1.0
+DJ-0207,,Femme,28.0,2025-12-26,Étudiant,31133.0,8.0
+DJ-0208,Tadjourah,Homme,32.0,2025-06-22,Inactif,212250.0,10.0
+DJ-0209,Obock,Femme,69.0,2025-03-27,Retraité,140105.0,4.0
+DJ-0210,Djibouti,Femme,69.0,2025-06-18,Inactif,181073.0,2.0
+DJ-0211,Djibouti,Homme,63.0,2025-05-15,Actif,199455.0,9.0
+DJ-0212,Tadjourah,Femme,62.0,2025-01-14,Retraité,98205.0,1.0
+DJ-0213,Djibouti,Femme,21.0,2025-04-01,Étudiant,50615.0,6.0
+DJ-0214,Djibouti,Femme,20.0,2025-08-23,Étudiant,18035.0,3.0
+DJ-0215,Djibouti,Homme,74.0,2025-05-07,Retraité,41376.0,3.0
+DJ-0216,Ali Sabieh,Femme,63.0,2025-02-02,Retraité,115524.0,4.0
+DJ-0217,Tadjourah,Homme,62.0,2025-11-17,Retraité,69060.0,10.0
+DJ-0218,Tadjourah,Homme,33.0,2025-10-12,Inactif,202710.0,4.0
+DJ-0219,Obock,Femme,65.0,2025-02-17,Retraité,62443.0,9.0
+DJ-0220,Tadjourah,Homme,50.0,2025-11-13,Actif,254710.0,6.0
+DJ-0221,Djibouti,Femme,34.0,2025-04-24,Actif,237220.0,2.0
+DJ-0222,Dikhil,Femme,20.0,2025-11-06,Étudiant,5811.0,8.0
+DJ-0223,Djibouti,Femme,65.0,2025-01-10,Retraité,75350.0,4.0
+DJ-0224,Dikhil,Femme,20.0,2025-09-13,Inactif,71970.0,9.0
+DJ-0225,Dikhil,Femme,18.0,2025-01-28,Étudiant,25048.0,6.0
+DJ-0226,Tadjourah,Femme,35.0,2025-12-15,Actif,242948.0,7.0
+DJ-0227,Arta,Femme,39.0,2025-06-26,Inactif,310153.0,9.0
+DJ-0228,Tadjourah,Homme,35.0,2025-07-20,Actif,431200.0,3.0
+DJ-0229,Djibouti,Femme,23.0,2025-11-10,Étudiant,13447.0,5.0
+DJ-0230,Dikhil,Femme,65.0,2025-01-24,Retraité,156367.0,6.0
+DJ-0231,Djibouti,Femme,68.0,2025-06-17,Retraité,55036.0,3.0
+DJ-0232,Arta,Femme,19.0,2025-01-05,Inactif,368543.0,2.0
+DJ-0233,Obock,Homme,23.0,2025-10-05,Étudiant,50181.0,8.0
+DJ-0234,Obock,Homme,25.0,2025-09-12,Étudiant,10077.0,7.0
+DJ-0235,Djibouti,Homme,21.0,2025-08-17,Étudiant,14869.0,7.0
+DJ-0236,Dikhil,Femme,53.0,2025-04-20,Actif,187246.0,5.0
+DJ-0237,Ali Sabieh,Homme,66.0,2025-08-06,Retraité,72148.0,8.0
+DJ-0238,Arta,Homme,28.0,2025-09-18,Étudiant,45537.0,5.0
+DJ-0239,Dikhil,Homme,20.0,2025-02-07,Étudiant,22818.0,3.0
+DJ-0240,Obock,Femme,60.0,2025-08-26,Retraité,134606.0,9.0
+DJ-0241,Dikhil,Femme,26.0,2025-12-24,Actif,84470.0,8.0
+DJ-0242,Ali Sabieh,Femme,73.0,2025-11-03,Retraité,59333.0,8.0
+DJ-0243,Arta,Homme,20.0,2025-03-14,Étudiant,72260.0,9.0
+DJ-0244,Obock,Homme,73.0,2025-05-06,Actif,115096.0,3.0
+DJ-0245,Obock,Femme,38.0,2025-02-09,Inactif,231415.0,4.0
+DJ-0246,Obock,Homme,20.0,2025-09-21,Étudiant,39691.0,3.0
+DJ-0247,Arta,Femme,55.0,2025-10-02,Inactif,139758.0,1.0
+DJ-0248,Obock,Femme,23.0,2025-11-07,Actif,386306.0,10.0
+DJ-0249,Arta,Femme,44.0,2025-11-10,Actif,311115.0,8.0
+DJ-0250,Djibouti,Homme,69.0,2025-03-15,Retraité,158893.0,7.0
+DJ-0251,Obock,Homme,66.0,2025-06-28,Retraité,129179.0,6.0
+DJ-0252,Dikhil,Homme,24.0,2025-06-08,Étudiant,17139.0,8.0
+DJ-0253,Ali Sabieh,Homme,25.0,2025-01-10,Étudiant,32495.0,7.0
+DJ-0254,Dikhil,Femme,67.0,2025-04-25,Retraité,81864.0,3.0
+DJ-0255,Tadjourah,Homme,75.0,2025-02-13,Retraité,120882.0,9.0
+DJ-0256,Obock,Femme,47.0,2025-01-02,Inactif,162797.0,5.0
+DJ-0257,Djibouti,Femme,69.0,2025-03-09,Retraité,42143.0,6.0
+DJ-0258,Tadjourah,Homme,71.0,2025-10-18,Retraité,51860.0,4.0
+DJ-0259,Obock,Femme,19.0,2025-09-09,Étudiant,50639.0,10.0
+DJ-0260,Djibouti,Femme,61.0,2025-06-26,Actif,117456.0,6.0
+DJ-0261,Obock,Femme,20.0,2025-09-02,Étudiant,26090.0,1.0
+DJ-0262,Dikhil,Femme,20.0,2025-09-15,Inactif,424127.0,3.0
+DJ-0263,Obock,Femme,56.0,2025-03-13,Inactif,221948.0,10.0
+DJ-0264,Obock,Femme,27.0,2025-12-19,Étudiant,44089.0,5.0
+DJ-0265,Dikhil,Homme,48.0,2025-07-19,Actif,243125.0,5.0
+DJ-0266,Tadjourah,Femme,68.0,2025-11-26,Actif,362952.0,10.0
+DJ-0267,Djibouti,Femme,54.0,2025-03-17,Inactif,428221.0,10.0
+DJ-0268,Djibouti,Homme,64.0,2025-04-01,Retraité,103490.0,8.0
+DJ-0269,Arta,Homme,64.0,2025-07-17,Retraité,148255.0,10.0
+DJ-0270,Ali Sabieh,Homme,48.0,2025-09-11,Actif,420029.0,8.0
+DJ-0271,Tadjourah,Femme,70.0,2025-09-12,Retraité,85398.0,5.0
+DJ-0272,Dikhil,Femme,66.0,2025-04-10,,104623.0,5.0
+DJ-0273,Arta,Femme,63.0,2025-06-16,Inactif,411884.0,6.0
+DJ-0274,Obock,Femme,22.0,2025-07-27,Étudiant,15974.0,6.0
+DJ-0275,Djibouti,Femme,67.0,2025-12-03,Inactif,202280.0,6.0
+DJ-0276,Ali Sabieh,Femme,25.0,2025-09-23,,28047.0,5.0
+DJ-0277,Arta,Homme,26.0,2025-04-02,Actif,372792.0,9.0
+DJ-0278,Djibouti,Femme,32.0,2025-06-23,Inactif,77520.0,8.0
+DJ-0279,Obock,Homme,24.0,2025-07-21,Inactif,52716.0,8.0
+DJ-0280,Dikhil,Femme,48.0,2025-05-21,Inactif,446315.0,1.0
+DJ-0281,Obock,Homme,67.0,2025-09-24,Actif,391992.0,1.0
+DJ-0282,Tadjourah,Femme,65.0,2025-03-24,Retraité,49526.0,5.0
+DJ-0283,Dikhil,Homme,74.0,2025-06-10,Actif,54858.0,8.0
+DJ-0284,Tadjourah,Femme,64.0,2025-04-26,Retraité,172176.0,2.0
+DJ-0285,Tadjourah,Femme,39.0,2025-12-06,Inactif,433317.0,1.0
+DJ-0286,Arta,Homme,22.0,2025-03-20,Étudiant,74420.0,7.0
+DJ-0287,Tadjourah,Homme,70.0,2025-03-05,Retraité,62737.0,8.0
+DJ-0288,Dikhil,Femme,38.0,2025-04-15,Inactif,53580.0,5.0
+DJ-0289,Djibouti,Femme,27.0,2025-11-12,Étudiant,75088.0,4.0
+DJ-0290,Dikhil,Homme,21.0,2025-07-22,Actif,294001.0,9.0
+DJ-0291,Dikhil,Homme,19.0,2025-04-05,Étudiant,38671.0,8.0
+DJ-0292,Arta,Femme,71.0,2025-09-26,Retraité,149011.0,4.0
+DJ-0293,Obock,Homme,66.0,2025-09-15,Inactif,406695.0,9.0
+DJ-0294,Djibouti,Homme,19.0,2025-09-17,Étudiant,73946.0,4.0
+DJ-0295,Dikhil,Femme,54.0,2025-02-22,Inactif,136264.0,4.0
+DJ-0296,Tadjourah,Homme,62.0,2025-08-05,Retraité,173791.0,9.0
+DJ-0297,Arta,Femme,61.0,2025-12-01,Retraité,161209.0,7.0
+DJ-0298,Ali Sabieh,Homme,34.0,2025-01-14,Actif,441016.0,6.0
+DJ-0299,Djibouti,Homme,62.0,2025-08-02,Actif,333725.0,5.0
+DJ-0300,Arta,Femme,44.0,2025-06-13,Inactif,121003.0,8.0
+DJ-0301,Arta,Homme,72.0,2025-11-28,Retraité,61037.0,6.0
+DJ-0302,Tadjourah,Homme,25.0,2025-12-08,Inactif,331678.0,1.0
+DJ-0303,Tadjourah,Femme,66.0,2025-09-13,Actif,206428.0,4.0
+DJ-0304,Dikhil,Homme,71.0,2025-12-25,Retraité,80664.0,2.0
+DJ-0305,Ali Sabieh,Homme,60.0,2025-02-20,Retraité,103089.0,1.0
+DJ-0306,Arta,Homme,46.0,2025-07-15,Actif,178311.0,4.0
+DJ-0307,Djibouti,,52.0,2025-09-10,Inactif,445515.0,4.0
+DJ-0308,Arta,Femme,27.0,2025-04-10,Étudiant,78370.0,3.0
+DJ-0309,Dikhil,Femme,60.0,2025-01-18,Inactif,266824.0,10.0
+DJ-0310,Arta,Femme,74.0,2025-09-16,Inactif,378200.0,1.0
+DJ-0311,Tadjourah,Homme,70.0,2025-05-13,Retraité,149137.0,3.0
+DJ-0312,Dikhil,Homme,67.0,2025-08-02,Retraité,99072.0,9.0
+DJ-0313,Ali Sabieh,Femme,64.0,2025-04-11,Retraité,141821.0,2.0
+DJ-0314,Arta,Homme,19.0,2025-01-09,Étudiant,70206.0,7.0
+DJ-0315,Ali Sabieh,Homme,61.0,2025-08-07,Actif,88159.0,6.0
+DJ-0316,Ali Sabieh,Homme,37.0,2025-12-25,Actif,161048.0,8.0
+DJ-0317,Ali Sabieh,Femme,33.0,2025-05-13,Inactif,257949.0,8.0
+DJ-0318,Dikhil,Femme,22.0,2025-08-04,Étudiant,34283.0,8.0
+DJ-0319,Dikhil,Femme,21.0,2025-01-19,Étudiant,48589.0,4.0
+DJ-0320,Dikhil,Femme,65.0,2025-05-05,Inactif,58503.0,
+DJ-0052,Dikhil,Homme,24.0,2025-12-04,Étudiant,32527.0,7.0
+DJ-0033,Obock,Homme,24.0,2025-02-25,Actif,391911.0,4.0
+DJ-0047,Djibouti,Femme,68.0,2025-03-21,Retraité,51557.0,5.0
+DJ-0034,Ali Sabieh,Femme,75.0,2025-01-06,Retraité,166185.0,7.0
+DJ-0044,Djibouti,Femme,27.0,2025-11-04,Étudiant,69329.0,3.0
+DJ-0045,Arta,Homme,34.0,2025-05-10,Actif,,10.0
+DJ-0057,Tadjourah,Homme,71.0,2025-07-19,Retraité,122228.0,4.0
+DJ-0030,Arta,Homme,73.0,2025-11-21,Retraité,162427.0,2.0

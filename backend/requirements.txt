@@ -1,0 +1,26 @@
+# Core API
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+python-multipart>=0.0.20
+
+# Data & ML
+pandas>=2.2.0
+numpy>=2.0.0
+openpyxl>=3.1.5
+pandera>=0.23.0
+scikit-learn>=1.6.0
+
+# Validation / settings
+pydantic>=2.11.0
+pydantic-settings>=2.8.0
+python-dateutil>=2.9.0
+
+# Persistence
+sqlalchemy>=2.0.40
+greenlet>=3.0.0
+aiosqlite>=0.21.0
+
+# Tests
+pytest>=8.3.0
+pytest-asyncio>=0.26.0
+httpx>=0.28.0

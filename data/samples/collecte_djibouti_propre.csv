@@ -1,0 +1,321 @@
+identifiant,region,sexe,age,date_collecte,statut,revenu,taille_menage
+DJ-0001,Arta,Femme,58,2025-04-08,Actif,63112,3
+DJ-0002,Arta,Homme,65,2025-10-14,Actif,404785,1
+DJ-0003,Ali Sabieh,Homme,19,2025-09-07,Actif,164629,9
+DJ-0004,Obock,Femme,44,2025-01-25,Inactif,285514,3
+DJ-0005,Ali Sabieh,Homme,70,2025-06-04,Retraité,112842,2
+DJ-0006,Dikhil,Femme,42,2025-01-24,Actif,238208,8
+DJ-0007,Djibouti,Femme,52,2025-11-20,Actif,248461,6
+DJ-0008,Djibouti,Homme,54,2025-11-08,Inactif,419398,5
+DJ-0009,Tadjourah,Femme,23,2025-08-21,Inactif,102953,6
+DJ-0010,Arta,Femme,23,2025-12-22,Étudiant,27460,2
+DJ-0011,Arta,Homme,56,2025-03-15,Inactif,330043,7
+DJ-0012,Dikhil,Homme,35,2025-04-27,Inactif,408935,1
+DJ-0013,Djibouti,Homme,24,2025-10-23,Étudiant,35093,6
+DJ-0014,Ali Sabieh,Femme,72,2025-03-08,Retraité,160285,9
+DJ-0015,Obock,Femme,27,2025-06-08,Étudiant,56155,3
+DJ-0016,Djibouti,Homme,62,2025-11-06,Retraité,52351,7
+DJ-0017,Tadjourah,Femme,56,2025-09-09,Actif,251728,9
+DJ-0018,Arta,Homme,73,2025-11-18,Actif,406664,5
+DJ-0019,Tadjourah,Homme,19,2025-08-01,Étudiant,38469,5
+DJ-0020,Djibouti,Femme,50,2025-11-17,Inactif,316171,10
+DJ-0021,Ali Sabieh,Homme,30,2025-10-11,Inactif,246038,8
+DJ-0022,Dikhil,Homme,19,2025-01-08,Actif,240306,10
+DJ-0023,Tadjourah,Homme,23,2025-09-25,Actif,433730,3
+DJ-0024,Obock,Femme,65,2025-04-18,Retraité,109483,4
+DJ-0025,Tadjourah,Femme,24,2025-02-08,Étudiant,48944,4
+DJ-0026,Obock,Homme,18,2025-10-08,Étudiant,77110,1
+DJ-0027,Djibouti,Homme,22,2025-06-03,Actif,170031,9
+DJ-0028,Ali Sabieh,Homme,28,2025-12-19,Étudiant,63624,10
+DJ-0029,Tadjourah,Homme,48,2025-02-04,Inactif,297974,7
+DJ-0030,Arta,Homme,73,2025-11-21,Retraité,162427,2
+DJ-0031,Ali Sabieh,Homme,70,2025-04-18,Retraité,68644,8
+DJ-0032,Tadjourah,Homme,65,2025-02-15,Retraité,113018,9
+DJ-0033,Obock,Homme,24,2025-02-25,Actif,391911,4
+DJ-0034,Ali Sabieh,Femme,75,2025-01-06,Retraité,166185,7
+DJ-0035,Dikhil,Femme,68,2025-12-24,Retraité,159277,9
+DJ-0036,Dikhil,Homme,64,2025-01-19,Retraité,89780,9
+DJ-0037,Obock,Femme,18,2025-09-28,Étudiant,6572,9
+DJ-0038,Djibouti,Homme,28,2025-02-20,Actif,316248,2
+DJ-0039,Djibouti,Homme,61,2025-10-20,Inactif,261694,1
+DJ-0040,Arta,Femme,57,2025-05-07,Actif,269794,6
+DJ-0041,Arta,Femme,24,2025-08-11,Étudiant,17154,2
+DJ-0042,Obock,Homme,63,2025-09-09,Retraité,59204,3
+DJ-0043,Dikhil,Femme,40,2025-03-15,Actif,178075,9
+DJ-0044,Djibouti,Femme,27,2025-11-04,Étudiant,69329,3
+DJ-0045,Arta,Homme,34,2025-05-10,Actif,106117,10
+DJ-0046,Obock,Femme,21,2025-05-28,Étudiant,34600,1
+DJ-0047,Djibouti,Femme,68,2025-03-21,Retraité,51557,5
+DJ-0048,Djibouti,Homme,73,2025-12-05,Retraité,42534,9
+DJ-0049,Ali Sabieh,Femme,27,2025-03-02,Étudiant,72420,5
+DJ-0050,Ali Sabieh,Homme,41,2025-11-04,Actif,237595,6
+DJ-0051,Ali Sabieh,Homme,64,2025-07-01,Retraité,102059,3
+DJ-0052,Dikhil,Homme,24,2025-12-04,Étudiant,32527,7
+DJ-0053,Ali Sabieh,Homme,73,2025-08-12,Actif,296777,5
+DJ-0054,Djibouti,Homme,70,2025-07-11,Inactif,166876,5
+DJ-0055,Dikhil,Femme,73,2025-11-27,Actif,196341,9
+DJ-0056,Dikhil,Homme,39,2025-10-09,Actif,110472,1
+DJ-0057,Tadjourah,Homme,71,2025-07-19,Retraité,122228,4
+DJ-0058,Tadjourah,Homme,34,2025-09-26,Actif,421607,9
+DJ-0059,Tadjourah,Homme,61,2025-11-11,Inactif,240956,10
+DJ-0060,Dikhil,Femme,38,2025-11-14,Actif,427358,6
+DJ-0061,Ali Sabieh,Femme,26,2025-11-13,Étudiant,16683,3
+DJ-0062,Djibouti,Femme,24,2025-05-07,Étudiant,71819,7
+DJ-0063,Tadjourah,Homme,25,2025-09-16,Étudiant,57905,3
+DJ-0064,Obock,Femme,60,2025-02-27,Actif,198785,4
+DJ-0065,Ali Sabieh,Homme,21,2025-01-08,Étudiant,26100,8
+DJ-0066,Tadjourah,Homme,57,2025-12-23,Actif,288769,7
+DJ-0067,Arta,Homme,67,2025-02-25,Retraité,78684,7
+DJ-0068,Obock,Femme,32,2025-01-18,Inactif,414858,4
+DJ-0069,Ali Sabieh,Femme,72,2025-11-17,Actif,289317,9
+DJ-0070,Tadjourah,Femme,25,2025-03-24,Étudiant,66162,8
+DJ-0071,Obock,Femme,21,2025-11-08,Étudiant,36347,5
+DJ-0072,Dikhil,Homme,46,2025-05-11,Actif,424103,6
+DJ-0073,Ali Sabieh,Homme,75,2025-07-23,Actif,122547,3
+DJ-0074,Tadjourah,Femme,63,2025-06-18,Inactif,83674,8
+DJ-0075,Tadjourah,Femme,44,2025-10-23,Actif,158440,1
+DJ-0076,Dikhil,Femme,75,2025-07-28,Retraité,41545,7
+DJ-0077,Ali Sabieh,Femme,52,2025-07-16,Inactif,305972,1
+DJ-0078,Arta,Homme,28,2025-08-05,Étudiant,52994,10
+DJ-0079,Obock,Homme,52,2025-02-21,Actif,256580,7
+DJ-0080,Dikhil,Femme,65,2025-06-07,Retraité,53181,8
+DJ-0081,Tadjourah,Femme,24,2025-02-16,Étudiant,36471,1
+DJ-0082,Ali Sabieh,Homme,65,2025-11-02,Actif,233480,1
+DJ-0083,Obock,Homme,33,2025-04-05,Inactif,60684,8
+DJ-0084,Ali Sabieh,Femme,60,2025-12-09,Actif,345682,6
+DJ-0085,Dikhil,Homme,28,2025-10-01,Actif,135860,5
+DJ-0086,Djibouti,Homme,72,2025-02-23,Retraité,91990,5
+DJ-0087,Djibouti,Femme,72,2025-09-14,Actif,346711,6
+DJ-0088,Tadjourah,Homme,18,2025-07-12,Étudiant,55057,8
+DJ-0089,Ali Sabieh,Femme,63,2025-10-26,Inactif,278320,9
+DJ-0090,Arta,Femme,74,2025-06-28,Retraité,154183,4
+DJ-0091,Tadjourah,Homme,71,2025-08-19,Actif,196238,10
+DJ-0092,Tadjourah,Femme,70,2025-03-16,Retraité,47523,4
+DJ-0093,Obock,Femme,23,2025-09-01,Étudiant,36655,9
+DJ-0094,Arta,Femme,30,2025-08-18,Actif,176540,4
+DJ-0095,Djibouti,Homme,75,2025-05-08,Retraité,157486,7
+DJ-0096,Arta,Femme,62,2025-08-18,Inactif,210540,9
+DJ-0097,Arta,Femme,70,2025-05-10,Retraité,132225,5
+DJ-0098,Ali Sabieh,Femme,32,2025-02-24,Actif,428160,9
+DJ-0099,Ali Sabieh,Femme,66,2025-05-24,Inactif,150422,10
+DJ-0100,Dikhil,Homme,19,2025-06-06,Étudiant,25443,5
+DJ-0101,Djibouti,Homme,18,2025-09-10,Inactif,193818,3
+DJ-0102,Obock,Femme,63,2025-08-16,Retraité,43215,8
+DJ-0103,Dikhil,Femme,39,2025-02-27,Inactif,76936,2
+DJ-0104,Ali Sabieh,Homme,62,2025-10-10,Retraité,54053,2
+DJ-0105,Tadjourah,Homme,33,2025-09-13,Actif,342590,8
+DJ-0106,Dikhil,Homme,27,2025-10-24,Étudiant,56207,2
+DJ-0107,Ali Sabieh,Femme,66,2025-11-03,Inactif,377950,3
+DJ-0108,Djibouti,Homme,33,2025-01-14,Inactif,339402,8
+DJ-0109,Ali Sabieh,Femme,69,2025-12-10,Retraité,48556,8
+DJ-0110,Arta,Homme,22,2025-07-04,Inactif,188702,9
+DJ-0111,Ali Sabieh,Homme,32,2025-01-06,Inactif,189267,5
+DJ-0112,Tadjourah,Femme,25,2025-12-13,Étudiant,16299,5
+DJ-0113,Obock,Homme,74,2025-07-24,Retraité,61087,6
+DJ-0114,Ali Sabieh,Homme,18,2025-11-27,Étudiant,11970,5
+DJ-0115,Ali Sabieh,Femme,54,2025-09-21,Actif,446502,8
+DJ-0116,Tadjourah,Femme,35,2025-02-16,Inactif,356881,6
+DJ-0117,Ali Sabieh,Femme,23,2025-07-23,Étudiant,13710,8
+DJ-0118,Djibouti,Femme,61,2025-05-11,Retraité,159229,2
+DJ-0119,Tadjourah,Homme,60,2025-04-17,Retraité,161104,6
+DJ-0120,Ali Sabieh,Femme,74,2025-09-05,Retraité,53529,5
+DJ-0121,Arta,Homme,63,2025-12-06,Retraité,47567,5
+DJ-0122,Tadjourah,Homme,53,2025-04-27,Actif,339538,2
+DJ-0123,Ali Sabieh,Femme,47,2025-12-10,Actif,389586,9
+DJ-0124,Tadjourah,Homme,24,2025-08-18,Étudiant,63242,3
+DJ-0125,Obock,Homme,42,2025-02-09,Inactif,364246,7
+DJ-0126,Arta,Femme,18,2025-10-19,Étudiant,37072,8
+DJ-0127,Obock,Femme,73,2025-06-11,Inactif,284119,9
+DJ-0128,Ali Sabieh,Homme,74,2025-10-13,Retraité,124352,4
+DJ-0129,Arta,Femme,61,2025-12-26,Retraité,123408,7
+DJ-0130,Djibouti,Homme,42,2025-09-19,Inactif,309694,6
+DJ-0131,Djibouti,Femme,73,2025-01-24,Actif,280847,3
+DJ-0132,Tadjourah,Femme,44,2025-06-20,Inactif,89231,7
+DJ-0133,Arta,Femme,59,2025-06-21,Actif,222262,8
+DJ-0134,Djibouti,Homme,73,2025-11-22,Actif,373726,5
+DJ-0135,Djibouti,Homme,32,2025-08-06,Actif,277526,5
+DJ-0136,Dikhil,Homme,75,2025-05-12,Actif,74112,6
+DJ-0137,Obock,Femme,45,2025-10-22,Inactif,178029,3
+DJ-0138,Obock,Femme,28,2025-10-22,Inactif,91402,4
+DJ-0139,Tadjourah,Femme,49,2025-08-09,Inactif,171733,1
+DJ-0140,Djibouti,Femme,69,2025-06-19,Retraité,81412,5
+DJ-0141,Dikhil,Homme,68,2025-07-28,Retraité,159756,8
+DJ-0142,Obock,Femme,24,2025-10-10,Inactif,249944,5
+DJ-0143,Obock,Homme,68,2025-10-24,Retraité,42122,8
+DJ-0144,Dikhil,Homme,21,2025-11-07,Étudiant,79569,10
+DJ-0145,Djibouti,Homme,34,2025-05-26,Inactif,379382,8
+DJ-0146,Dikhil,Femme,20,2025-12-14,Étudiant,11813,3
+DJ-0147,Dikhil,Femme,30,2025-03-09,Inactif,332805,8
+DJ-0148,Tadjourah,Homme,23,2025-03-25,Étudiant,15095,4
+DJ-0149,Tadjourah,Homme,71,2025-05-18,Retraité,63672,2
+DJ-0150,Obock,Femme,28,2025-11-12,Étudiant,34362,2
+DJ-0151,Djibouti,Femme,61,2025-10-08,Inactif,297189,2
+DJ-0152,Djibouti,Homme,69,2025-01-02,Retraité,147032,5
+DJ-0153,Ali Sabieh,Homme,49,2025-07-15,Actif,100956,6
+DJ-0154,Arta,Homme,64,2025-08-20,Retraité,148759,7
+DJ-0155,Dikhil,Homme,35,2025-08-15,Actif,411905,4
+DJ-0156,Obock,Femme,19,2025-01-13,Étudiant,48147,5
+DJ-0157,Djibouti,Homme,30,2025-11-21,Actif,288402,10
+DJ-0158,Ali Sabieh,Homme,19,2025-10-07,Actif,224854,2
+DJ-0159,Ali Sabieh,Homme,71,2025-06-25,Inactif,357433,3
+DJ-0160,Ali Sabieh,Homme,68,2025-09-09,Actif,195371,3
+DJ-0161,Djibouti,Femme,25,2025-04-19,Actif,119102,6
+DJ-0162,Djibouti,Homme,19,2025-12-14,Inactif,189129,9
+DJ-0163,Tadjourah,Femme,25,2025-09-19,Actif,299690,2
+DJ-0164,Djibouti,Femme,46,2025-08-21,Inactif,372493,1
+DJ-0165,Arta,Homme,72,2025-08-23,Retraité,151745,8
+DJ-0166,Obock,Homme,22,2025-02-05,Actif,218879,5
+DJ-0167,Obock,Femme,24,2025-08-17,Étudiant,78301,10
+DJ-0168,Djibouti,Homme,45,2025-07-15,Actif,417934,4
+DJ-0169,Tadjourah,Homme,25,2025-06-14,Étudiant,52262,6
+DJ-0170,Arta,Femme,23,2025-02-03,Étudiant,20006,2
+DJ-0171,Ali Sabieh,Homme,63,2025-10-18,Retraité,137687,9
+DJ-0172,Dikhil,Femme,39,2025-12-02,Actif,265382,5
+DJ-0173,Obock,Homme,23,2025-03-22,Étudiant,13579,8
+DJ-0174,Obock,Femme,32,2025-02-25,Actif,233560,5
+DJ-0175,Obock,Homme,54,2025-10-22,Inactif,274978,5
+DJ-0176,Arta,Femme,19,2025-06-12,Inactif,193272,1
+DJ-0177,Arta,Femme,29,2025-02-05,Inactif,346915,1
+DJ-0178,Tadjourah,Femme,23,2025-06-06,Inactif,247234,6
+DJ-0179,Djibouti,Homme,27,2025-03-06,Étudiant,78148,10
+DJ-0180,Tadjourah,Femme,21,2025-08-20,Actif,192660,8
+DJ-0181,Djibouti,Femme,21,2025-07-04,Étudiant,67154,5
+DJ-0182,Ali Sabieh,Femme,69,2025-10-02,Retraité,51905,1
+DJ-0183,Dikhil,Femme,21,2025-06-04,Étudiant,17987,1
+DJ-0184,Tadjourah,Homme,65,2025-09-18,Retraité,73865,6
+DJ-0185,Djibouti,Femme,61,2025-02-28,Retraité,154352,6
+DJ-0186,Dikhil,Homme,72,2025-07-01,Retraité,149495,6
+DJ-0187,Tadjourah,Homme,71,2025-04-14,Retraité,63102,10
+DJ-0188,Dikhil,Femme,43,2025-04-11,Actif,257495,3
+DJ-0189,Obock,Homme,22,2025-06-12,Actif,328189,3
+DJ-0190,Dikhil,Homme,33,2025-03-20,Actif,126778,3
+DJ-0191,Arta,Femme,66,2025-08-25,Actif,142875,10
+DJ-0192,Ali Sabieh,Femme,70,2025-02-16,Retraité,122873,8
+DJ-0193,Djibouti,Femme,22,2025-09-03,Étudiant,77518,5
+DJ-0194,Dikhil,Femme,61,2025-02-21,Retraité,54913,2
+DJ-0195,Tadjourah,Homme,74,2025-06-20,Retraité,50753,8
+DJ-0196,Tadjourah,Homme,50,2025-06-23,Inactif,82439,2
+DJ-0197,Ali Sabieh,Femme,50,2025-08-17,Inactif,70521,9
+DJ-0198,Dikhil,Femme,57,2025-07-14,Inactif,240787,6
+DJ-0199,Arta,Femme,61,2025-02-11,Actif,380766,2
+DJ-0200,Arta,Homme,69,2025-06-03,Retraité,106059,10
+DJ-0201,Dikhil,Femme,60,2025-03-20,Inactif,233406,2
+DJ-0202,Arta,Homme,70,2025-11-22,Retraité,73500,7
+DJ-0203,Dikhil,Homme,18,2025-04-11,Étudiant,47526,8
+DJ-0204,Ali Sabieh,Homme,30,2025-05-28,Inactif,122123,2
+DJ-0205,Dikhil,Homme,50,2025-10-13,Actif,397041,3
+DJ-0206,Obock,Homme,28,2025-12-15,Inactif,413250,1
+DJ-0207,Tadjourah,Femme,28,2025-12-26,Étudiant,31133,8
+DJ-0208,Tadjourah,Homme,32,2025-06-22,Inactif,212250,10
+DJ-0209,Obock,Femme,69,2025-03-27,Retraité,140105,4
+DJ-0210,Djibouti,Femme,69,2025-06-18,Inactif,181073,2
+DJ-0211,Djibouti,Homme,63,2025-05-15,Actif,199455,9
+DJ-0212,Tadjourah,Femme,62,2025-01-14,Retraité,98205,1
+DJ-0213,Djibouti,Femme,21,2025-04-01,Étudiant,50615,6
+DJ-0214,Djibouti,Femme,20,2025-08-23,Étudiant,18035,3
+DJ-0215,Djibouti,Homme,74,2025-05-07,Retraité,41376,3
+DJ-0216,Ali Sabieh,Femme,63,2025-02-02,Retraité,115524,4
+DJ-0217,Tadjourah,Homme,62,2025-11-17,Retraité,69060,10
+DJ-0218,Tadjourah,Homme,33,2025-10-12,Inactif,202710,4
+DJ-0219,Obock,Femme,65,2025-02-17,Retraité,62443,9
+DJ-0220,Tadjourah,Homme,50,2025-11-13,Actif,254710,6
+DJ-0221,Djibouti,Femme,34,2025-04-24,Actif,237220,2
+DJ-0222,Dikhil,Femme,20,2025-11-06,Étudiant,5811,8
+DJ-0223,Djibouti,Femme,65,2025-01-10,Retraité,75350,4
+DJ-0224,Dikhil,Femme,20,2025-09-13,Inactif,71970,9
+DJ-0225,Dikhil,Femme,18,2025-01-28,Étudiant,25048,6
+DJ-0226,Tadjourah,Femme,35,2025-12-15,Actif,242948,7
+DJ-0227,Arta,Femme,39,2025-06-26,Inactif,310153,9
+DJ-0228,Tadjourah,Homme,35,2025-07-20,Actif,431200,3
+DJ-0229,Djibouti,Femme,23,2025-11-10,Étudiant,13447,5
+DJ-0230,Dikhil,Femme,65,2025-01-24,Retraité,156367,6
+DJ-0231,Djibouti,Femme,68,2025-06-17,Retraité,55036,3
+DJ-0232,Arta,Femme,19,2025-01-05,Inactif,368543,2
+DJ-0233,Obock,Homme,23,2025-10-05,Étudiant,50181,8
+DJ-0234,Obock,Homme,25,2025-09-12,Étudiant,10077,7
+DJ-0235,Djibouti,Homme,21,2025-08-17,Étudiant,14869,7
+DJ-0236,Dikhil,Femme,53,2025-04-20,Actif,187246,5
+DJ-0237,Ali Sabieh,Homme,66,2025-08-06,Retraité,72148,8
+DJ-0238,Arta,Homme,28,2025-09-18,Étudiant,45537,5
+DJ-0239,Dikhil,Homme,20,2025-02-07,Étudiant,22818,3
+DJ-0240,Obock,Femme,60,2025-08-26,Retraité,134606,9
+DJ-0241,Dikhil,Femme,26,2025-12-24,Actif,84470,8
+DJ-0242,Ali Sabieh,Femme,73,2025-11-03,Retraité,59333,8
+DJ-0243,Arta,Homme,20,2025-03-14,Étudiant,72260,9
+DJ-0244,Obock,Homme,73,2025-05-06,Actif,115096,3
+DJ-0245,Obock,Femme,38,2025-02-09,Inactif,231415,4
+DJ-0246,Obock,Homme,20,2025-09-21,Étudiant,39691,3
+DJ-0247,Arta,Femme,55,2025-10-02,Inactif,139758,1
+DJ-0248,Obock,Femme,23,2025-11-07,Actif,386306,10
+DJ-0249,Arta,Femme,44,2025-11-10,Actif,311115,8
+DJ-0250,Djibouti,Homme,69,2025-03-15,Retraité,158893,7
+DJ-0251,Obock,Homme,66,2025-06-28,Retraité,129179,6
+DJ-0252,Dikhil,Homme,24,2025-06-08,Étudiant,17139,8
+DJ-0253,Ali Sabieh,Homme,25,2025-01-10,Étudiant,32495,7
+DJ-0254,Dikhil,Femme,67,2025-04-25,Retraité,81864,3
+DJ-0255,Tadjourah,Homme,75,2025-02-13,Retraité,120882,9
+DJ-0256,Obock,Femme,47,2025-01-02,Inactif,162797,5
+DJ-0257,Djibouti,Femme,69,2025-03-09,Retraité,42143,6
+DJ-0258,Tadjourah,Homme,71,2025-10-18,Retraité,51860,4
+DJ-0259,Obock,Femme,19,2025-09-09,Étudiant,50639,10
+DJ-0260,Djibouti,Femme,61,2025-06-26,Actif,117456,6
+DJ-0261,Obock,Femme,20,2025-09-02,Étudiant,26090,1
+DJ-0262,Dikhil,Femme,20,2025-09-15,Inactif,424127,3
+DJ-0263,Obock,Femme,56,2025-03-13,Inactif,221948,10
+DJ-0264,Obock,Femme,27,2025-12-19,Étudiant,44089,5
+DJ-0265,Dikhil,Homme,48,2025-07-19,Actif,243125,5
+DJ-0266,Tadjourah,Femme,68,2025-11-26,Actif,362952,10
+DJ-0267,Djibouti,Femme,54,2025-03-17,Inactif,428221,10
+DJ-0268,Djibouti,Homme,64,2025-04-01,Retraité,103490,8
+DJ-0269,Arta,Homme,64,2025-07-17,Retraité,148255,10
+DJ-0270,Ali Sabieh,Homme,48,2025-09-11,Actif,420029,8
+DJ-0271,Tadjourah,Femme,70,2025-09-12,Retraité,85398,5
+DJ-0272,Dikhil,Femme,66,2025-04-10,Retraité,104623,5
+DJ-0273,Arta,Femme,63,2025-06-16,Inactif,411884,6
+DJ-0274,Obock,Femme,22,2025-07-27,Étudiant,15974,6
+DJ-0275,Djibouti,Femme,67,2025-12-03,Inactif,202280,6
+DJ-0276,Ali Sabieh,Femme,25,2025-09-23,Étudiant,28047,5
+DJ-0277,Arta,Homme,26,2025-04-02,Actif,372792,9
+DJ-0278,Djibouti,Femme,32,2025-06-23,Inactif,77520,8
+DJ-0279,Obock,Homme,24,2025-07-21,Inactif,52716,8
+DJ-0280,Dikhil,Femme,48,2025-05-21,Inactif,446315,1
+DJ-0281,Obock,Homme,67,2025-09-24,Actif,391992,1
+DJ-0282,Tadjourah,Femme,65,2025-03-24,Retraité,49526,5
+DJ-0283,Dikhil,Homme,74,2025-06-10,Actif,54858,8
+DJ-0284,Tadjourah,Femme,64,2025-04-26,Retraité,172176,2
+DJ-0285,Tadjourah,Femme,39,2025-12-06,Inactif,433317,1
+DJ-0286,Arta,Homme,22,2025-03-20,Étudiant,74420,7
+DJ-0287,Tadjourah,Homme,70,2025-03-05,Retraité,62737,8
+DJ-0288,Dikhil,Femme,38,2025-04-15,Inactif,53580,5
+DJ-0289,Djibouti,Femme,27,2025-11-12,Étudiant,75088,4
+DJ-0290,Dikhil,Homme,21,2025-07-22,Actif,294001,9
+DJ-0291,Dikhil,Homme,19,2025-04-05,Étudiant,38671,8
+DJ-0292,Arta,Femme,71,2025-09-26,Retraité,149011,4
+DJ-0293,Obock,Homme,66,2025-09-15,Inactif,406695,9
+DJ-0294,Djibouti,Homme,19,2025-09-17,Étudiant,73946,4
+DJ-0295,Dikhil,Femme,54,2025-02-22,Inactif,136264,4
+DJ-0296,Tadjourah,Homme,62,2025-08-05,Retraité,173791,9
+DJ-0297,Arta,Femme,61,2025-12-01,Retraité,161209,7
+DJ-0298,Ali Sabieh,Homme,34,2025-01-14,Actif,441016,6
+DJ-0299,Djibouti,Homme,62,2025-08-02,Actif,333725,5
+DJ-0300,Arta,Femme,44,2025-06-13,Inactif,121003,8
+DJ-0301,Arta,Homme,72,2025-11-28,Retraité,61037,6
+DJ-0302,Tadjourah,Homme,25,2025-12-08,Inactif,331678,1
+DJ-0303,Tadjourah,Femme,66,2025-09-13,Actif,206428,4
+DJ-0304,Dikhil,Homme,71,2025-12-25,Retraité,80664,2
+DJ-0305,Ali Sabieh,Homme,60,2025-02-20,Retraité,103089,1
+DJ-0306,Arta,Homme,46,2025-07-15,Actif,178311,4
+DJ-0307,Djibouti,Homme,52,2025-09-10,Inactif,445515,4
+DJ-0308,Arta,Femme,27,2025-04-10,Étudiant,78370,3
+DJ-0309,Dikhil,Femme,60,2025-01-18,Inactif,266824,10
+DJ-0310,Arta,Femme,74,2025-09-16,Inactif,378200,1
+DJ-0311,Tadjourah,Homme,70,2025-05-13,Retraité,149137,3
+DJ-0312,Dikhil,Homme,67,2025-08-02,Retraité,99072,9
+DJ-0313,Ali Sabieh,Femme,64,2025-04-11,Retraité,141821,2
+DJ-0314,Arta,Homme,19,2025-01-09,Étudiant,70206,7
+DJ-0315,Ali Sabieh,Homme,61,2025-08-07,Actif,88159,6
+DJ-0316,Ali Sabieh,Homme,37,2025-12-25,Actif,161048,8
+DJ-0317,Ali Sabieh,Femme,33,2025-05-13,Inactif,257949,8
+DJ-0318,Dikhil,Femme,22,2025-08-04,Étudiant,34283,8
+DJ-0319,Dikhil,Femme,21,2025-01-19,Étudiant,48589,4
+DJ-0320,Dikhil,Femme,65,2025-05-05,Inactif,58503,4

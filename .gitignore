@@ -1,0 +1,29 @@
+# Byte-compiled / caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.next/
+node_modules/
+.venv/
+venv/
+
+# Local data & secrets
+data/originals/*
+data/working/*
+data/exports/*
+!data/originals/.gitkeep
+!data/working/.gitkeep
+!data/exports/.gitkeep
+!data/samples/
+data/*.db
+*.db
+.env
+frontend/.env.local
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

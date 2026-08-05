@@ -1,0 +1,91 @@
+"""Pydantic schemas for API I/O."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class AnomalyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    analysis_id: str
+    category: str
+    severity: Literal["error", "to_verify"]
+    column_name: str | None = None
+    row_index: int | None = None
+    current_value: str | None = None
+    explanation: str
+    proposed_action: Literal["correct", "ignore", "verify"] = "verify"
+    method: str | None = None
+    extra: dict[str, Any] | None = None
+
+
+class ScoreBreakdown(BaseModel):
+    completeness: float
+    uniqueness: float
+    validity: float
+    coherence: float
+    outliers: float
+    total: float
+    weights: dict[str, float]
+    notes: dict[str, str]
+
+
+class ColumnProfile(BaseModel):
+    name: str
+    dtype: str
+    non_null: int
+    null_count: int
+    null_pct: float
+    unique_count: int
+    sample_values: list[str] = Field(default_factory=list)
+
+
+class DatasetProfile(BaseModel):
+    row_count: int
+    column_count: int
+    memory_bytes_approx: int
+    duplicate_row_count: int
+    duplicate_row_pct: float
+    columns: list[ColumnProfile]
+    missing_by_column: dict[str, int]
+
+
+class AnalysisSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    original_filename: str
+    sha256: str
+    file_size_bytes: int
+    status: str
+    row_count: int | None = None
+    column_count: int | None = None
+    quality_score: float | None = None
+    created_at: datetime
+    anomaly_count: int = 0
+    error_count: int = 0
+    to_verify_count: int = 0
+
+
+class AnalysisDetail(AnalysisSummary):
+    score: ScoreBreakdown | None = None
+    profile: DatasetProfile | None = None
+    preview: list[dict[str, Any]] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+    anomalies: list[AnomalyOut] = Field(default_factory=list)
+
+
+class AnalysisCreateResponse(BaseModel):
+    analysis: AnalysisDetail
+    message: str = "Analyse créée. Le fichier original a été conservé sans modification."
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app: str
+    version: str

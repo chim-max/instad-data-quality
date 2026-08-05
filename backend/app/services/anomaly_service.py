@@ -1,0 +1,151 @@
+"""Anomaly detection Phase 1: missing values and duplicate rows."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import pandas as pd
+
+
+Severity = Literal["error", "to_verify"]
+ProposedAction = Literal["correct", "ignore", "verify"]
+
+
+@dataclass
+class DetectedAnomaly:
+    category: str
+    severity: Severity
+    explanation: str
+    column_name: str | None = None
+    row_index: int | None = None
+    current_value: str | None = None
+    proposed_action: ProposedAction = "verify"
+    method: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class AnomalyService:
+    """Deterministic detectors for Phase 1. Stubs ready for Phase 2+ rules."""
+
+    def detect_all(self, df: pd.DataFrame, id_column: str | None = None) -> list[DetectedAnomaly]:
+        anomalies: list[DetectedAnomaly] = []
+        anomalies.extend(self.detect_missing(df))
+        anomalies.extend(self.detect_duplicate_rows(df))
+        if id_column and id_column in df.columns:
+            anomalies.extend(self.detect_duplicate_ids(df, id_column))
+        return anomalies
+
+    def detect_missing(self, df: pd.DataFrame) -> list[DetectedAnomaly]:
+        results: list[DetectedAnomaly] = []
+        for col in df.columns:
+            null_mask = df[col].isna()
+            null_indices = df.index[null_mask].tolist()
+            if not null_indices:
+                continue
+            # Summary anomaly per column
+            results.append(
+                DetectedAnomaly(
+                    category="missing",
+                    severity="error",
+                    column_name=str(col),
+                    explanation=(
+                        f"La colonne « {col} » contient {len(null_indices)} valeur(s) manquante(s) "
+                        f"({len(null_indices) / len(df) * 100:.1f} % des lignes)."
+                    ),
+                    proposed_action="correct",
+                    method="null_count",
+                    extra={"null_count": len(null_indices), "row_indices": null_indices[:100]},
+                )
+            )
+            # Cap detailed row-level anomalies for UI performance
+            for idx in null_indices[:30]:
+                results.append(
+                    DetectedAnomaly(
+                        category="missing",
+                        severity="error",
+                        column_name=str(col),
+                        row_index=int(idx),
+                        current_value=None,
+                        explanation=(
+                            f"Valeur manquante à la ligne {int(idx) + 1} "
+                            f"dans la colonne « {col} »."
+                        ),
+                        proposed_action="correct",
+                        method="null_cell",
+                    )
+                )
+        return results
+
+    def detect_duplicate_rows(self, df: pd.DataFrame) -> list[DetectedAnomaly]:
+        results: list[DetectedAnomaly] = []
+        dup_mask = df.duplicated(keep=False)
+        if not dup_mask.any():
+            return results
+
+        dup_df = df[dup_mask]
+        groups = dup_df.groupby(list(df.columns), dropna=False).indices
+        total_dup_rows = int(dup_mask.sum())
+
+        results.append(
+            DetectedAnomaly(
+                category="duplicate",
+                severity="error",
+                explanation=(
+                    f"{total_dup_rows} ligne(s) font partie de groupes entièrement identiques "
+                    f"(doublons exacts)."
+                ),
+                proposed_action="verify",
+                method="exact_row_duplicate",
+                extra={"duplicate_row_count": total_dup_rows, "group_count": len(groups)},
+            )
+        )
+
+        # Detail a few groups
+        shown = 0
+        for _, indices in groups.items():
+            if len(indices) < 2:
+                continue
+            for idx in list(indices)[:5]:
+                results.append(
+                    DetectedAnomaly(
+                        category="duplicate",
+                        severity="error",
+                        row_index=int(idx),
+                        explanation=(
+                            f"La ligne {int(idx) + 1} est un doublon exact "
+                            f"(groupe de {len(indices)} lignes identiques)."
+                        ),
+                        proposed_action="verify",
+                        method="exact_row_duplicate",
+                        extra={"group_size": len(indices), "group_indices": [int(i) for i in indices]},
+                    )
+                )
+                shown += 1
+                if shown >= 40:
+                    return results
+        return results
+
+    def detect_duplicate_ids(self, df: pd.DataFrame, id_column: str) -> list[DetectedAnomaly]:
+        results: list[DetectedAnomaly] = []
+        series = df[id_column]
+        dup_mask = series.duplicated(keep=False) & series.notna()
+        if not dup_mask.any():
+            return results
+        counts = series[dup_mask].value_counts()
+        results.append(
+            DetectedAnomaly(
+                category="duplicate_id",
+                severity="error",
+                column_name=id_column,
+                explanation=(
+                    f"La colonne identifiant « {id_column} » contient "
+                    f"{int(dup_mask.sum())} occurrence(s) d'identifiants répétés "
+                    f"({len(counts)} valeur(s) distinctes concernées)."
+                ),
+                proposed_action="verify",
+                method="duplicate_identifier",
+                extra={"distinct_duplicated_ids": int(len(counts))},
+            )
+        )
+        return results

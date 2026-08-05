@@ -1,0 +1,133 @@
+export type Severity = "error" | "to_verify";
+export type ProposedAction = "correct" | "ignore" | "verify";
+
+export interface Anomaly {
+  id: string;
+  analysis_id: string;
+  category: string;
+  severity: Severity;
+  column_name?: string | null;
+  row_index?: number | null;
+  current_value?: string | null;
+  explanation: string;
+  proposed_action: ProposedAction;
+  method?: string | null;
+  extra?: Record<string, unknown> | null;
+}
+
+export interface ColumnProfile {
+  name: string;
+  dtype: string;
+  non_null: number;
+  null_count: number;
+  null_pct: number;
+  unique_count: number;
+  sample_values: string[];
+}
+
+export interface DatasetProfile {
+  row_count: number;
+  column_count: number;
+  memory_bytes_approx: number;
+  duplicate_row_count: number;
+  duplicate_row_pct: number;
+  columns: ColumnProfile[];
+  missing_by_column: Record<string, number>;
+}
+
+export interface ScoreBreakdown {
+  completeness: number;
+  uniqueness: number;
+  validity: number;
+  coherence: number;
+  outliers: number;
+  total: number;
+  weights: Record<string, number>;
+  notes: Record<string, string>;
+}
+
+export interface AnalysisSummary {
+  id: string;
+  original_filename: string;
+  sha256: string;
+  file_size_bytes: number;
+  status: string;
+  row_count?: number | null;
+  column_count?: number | null;
+  quality_score?: number | null;
+  created_at: string;
+  anomaly_count: number;
+  error_count: number;
+  to_verify_count: number;
+}
+
+export interface AnalysisDetail extends AnalysisSummary {
+  score?: ScoreBreakdown | null;
+  profile?: DatasetProfile | null;
+  preview: Record<string, unknown>[];
+  columns: string[];
+  anomalies: Anomaly[];
+}
+
+export interface AnalysisCreateResponse {
+  analysis: AnalysisDetail;
+  message: string;
+}
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
+
+async function handle<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let detail = "Erreur API";
+    try {
+      const body = await res.json();
+      detail = body.detail || JSON.stringify(body);
+    } catch {
+      detail = await res.text();
+    }
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return res.json() as Promise<T>;
+}
+
+export async function listAnalyses(): Promise<AnalysisSummary[]> {
+  const res = await fetch(`${API_URL}/analyses`, { cache: "no-store" });
+  return handle(res);
+}
+
+export async function getAnalysis(id: string): Promise<AnalysisDetail> {
+  const res = await fetch(`${API_URL}/analyses/${id}`, { cache: "no-store" });
+  return handle(res);
+}
+
+export async function getAnomalies(
+  id: string,
+  params?: { category?: string; severity?: string },
+): Promise<Anomaly[]> {
+  const query = new URLSearchParams();
+  if (params?.category) query.set("category", params.category);
+  if (params?.severity) query.set("severity", params.severity);
+  const qs = query.toString();
+  const res = await fetch(`${API_URL}/analyses/${id}/anomalies${qs ? `?${qs}` : ""}`, {
+    cache: "no-store",
+  });
+  return handle(res);
+}
+
+export async function createAnalysis(file: File, idColumn = "identifiant"): Promise<AnalysisCreateResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("id_column", idColumn);
+  const res = await fetch(`${API_URL}/analyses`, {
+    method: "POST",
+    body: form,
+  });
+  return handle(res);
+}
+
+export async function checkHealth(): Promise<{ status: string; app: string; version: string }> {
+  const res = await fetch(`${API_URL}/health`, { cache: "no-store" });
+  return handle(res);
+}
+
+export { API_URL };
