@@ -1,15 +1,16 @@
 import { AppShell } from "@/components/AppShell";
+import { Phase2Badge } from "@/components/ui";
 
 export default function RapportPage() {
   return (
-    <AppShell
-      title="Rapport final"
-      subtitle="Prévu en Phase 2 — export du rapport d'analyse (JSON puis PDF)."
-    >
-      <div className="rounded-lg border border-[var(--instad-border)] bg-white p-6 text-sm text-[var(--instad-slate)] shadow-sm">
-        <p>
-          Le service <code>ReportService</code> est réservé. En Phase 1, consultez le détail d&apos;une
-          analyse (score, profil, anomalies) depuis le tableau de bord ou l&apos;historique.
+    <AppShell title="Rapport final" subtitle="Cette page n’est pas encore opérationnelle.">
+      <div className="rounded-lg border border-dashed border-[var(--instad-orange)] bg-white p-6 shadow-sm">
+        <div className="mb-3">
+          <Phase2Badge />
+        </div>
+        <p className="text-sm text-[var(--instad-slate)]">
+          L’export du rapport d’analyse (puis PDF) est prévu en Phase 2. Pour la démonstration actuelle,
+          utilisez la page de résultats d’une analyse (score, intégrité, anomalies).
         </p>
       </div>
     </AppShell>

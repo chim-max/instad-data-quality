@@ -15,7 +15,7 @@ const sourceSerif = Source_Serif_4({
 export const metadata: Metadata = {
   title: "INSTAD Data Quality AI",
   description:
-    "Prototype local d'analyse de qualité des données pour l'INSTAD — Concours National de Prototypage IA de Djibouti.",
+    "Assistant intelligent d'appurement et de contrôle de la qualité des données — Prototype Phase 1 (local).",
 };
 
 export default function RootLayout({

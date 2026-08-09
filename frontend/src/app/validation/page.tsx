@@ -1,19 +1,19 @@
 import { AppShell } from "@/components/AppShell";
+import { Phase2Badge } from "@/components/ui";
 
 export default function ValidationPage() {
   return (
     <AppShell
       title="Validation des corrections"
-      subtitle="Prévu en Phase 2 — aucune correction n'est appliquée sans validation humaine."
+      subtitle="Cette page n’est pas encore opérationnelle."
     >
-      <div className="rounded-lg border border-[var(--instad-border)] bg-white p-6 text-sm text-[var(--instad-slate)] shadow-sm">
-        <p>
-          Cet écran accueillera la file de propositions (corriger / ignorer / vérifier) et
-          enregistrera chaque décision humaine dans SQLite pour traçabilité.
-        </p>
-        <p className="mt-3 text-[var(--instad-muted)]">
-          Phase 1 : détection et scoring uniquement. Les stubs backend{" "}
-          <code>CorrectionService</code> et le modèle <code>Decision</code> sont déjà en place.
+      <div className="rounded-lg border border-dashed border-[var(--instad-orange)] bg-white p-6 shadow-sm">
+        <div className="mb-3">
+          <Phase2Badge />
+        </div>
+        <p className="text-sm text-[var(--instad-slate)]">
+          En Phase 2, un agent pourra examiner chaque proposition (corriger, ignorer ou vérifier) avant
+          toute modification. Aucune correction n’est appliquée automatiquement dans ce prototype.
         </p>
       </div>
     </AppShell>

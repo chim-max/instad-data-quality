@@ -28,10 +28,10 @@ export function ScoreChart({ score }: { score: ScoreBreakdown }) {
           <XAxis dataKey="name" tick={{ fontSize: 12 }} />
           <YAxis domain={[0, 30]} tick={{ fontSize: 12 }} />
           <Tooltip
-            formatter={(value: number, _name, props) => [
-              `${value} / ${props.payload.max}`,
-              "Points",
-            ]}
+            formatter={(value, _name, item) => {
+              const max = (item?.payload as { max?: number } | undefined)?.max ?? "";
+              return [`${value ?? 0} / ${max}`, "Points"];
+            }}
           />
           <Bar dataKey="value" fill="#0b3d91" radius={[4, 4, 0, 0]} />
         </BarChart>

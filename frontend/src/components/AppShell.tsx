@@ -4,8 +4,6 @@ const links = [
   { href: "/", label: "Tableau de bord" },
   { href: "/nouvelle-analyse", label: "Nouvelle analyse" },
   { href: "/historique", label: "Historique" },
-  { href: "/validation", label: "Validation" },
-  { href: "/rapport", label: "Rapport" },
 ];
 
 export function AppShell({
@@ -20,17 +18,22 @@ export function AppShell({
   return (
     <div className="min-h-screen">
       <header className="border-b border-[var(--instad-border)] bg-[var(--instad-blue)] text-white">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-5 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-xs uppercase tracking-[0.2em] text-white/70">INSTAD · Djibouti</p>
-            <h1 className="font-[family-name:var(--font-display)] text-2xl font-semibold sm:text-3xl">
-              Data Quality AI
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-5 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0">
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <p className="text-xs uppercase tracking-[0.18em] text-white/70">INSTAD · République de Djibouti</p>
+              <span className="rounded-md bg-[var(--instad-orange)] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">
+                Prototype – Phase 1
+              </span>
+            </div>
+            <h1 className="font-[family-name:var(--font-display)] text-2xl font-semibold leading-tight sm:text-3xl">
+              INSTAD Data Quality AI
             </h1>
-            <p className="mt-1 max-w-xl text-sm text-white/80">
-              Aide à la gouvernance des données publiques — prototype local, sans envoi cloud.
+            <p className="mt-1 max-w-2xl text-sm text-white/85">
+              Assistant intelligent d&apos;appurement et de contrôle de la qualité des données
             </p>
           </div>
-          <nav className="flex flex-wrap gap-2">
+          <nav className="flex flex-wrap gap-2" aria-label="Navigation principale">
             {links.map((link) => (
               <Link
                 key={link.href}
@@ -55,8 +58,8 @@ export function AppShell({
       </main>
 
       <footer className="border-t border-[var(--instad-border)] py-6 text-center text-xs text-[var(--instad-muted)]">
-        Concours National de Prototypage IA — Volet 1, Défi 2 · Les fichiers originaux ne sont jamais
-        écrasés.
+        Prototype local — Concours National de Prototypage IA · Volet 1, Défi 2 · Aucune donnée n’est
+        envoyée hors de cet ordinateur · Les fichiers originaux ne sont jamais modifiés.
       </footer>
     </div>
   );

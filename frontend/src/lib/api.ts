@@ -130,4 +130,11 @@ export async function checkHealth(): Promise<{ status: string; app: string; vers
   return handle(res);
 }
 
+export async function checkIntegrity(
+  id: string,
+): Promise<{ analysis_id: string; original_preserved: boolean; message: string }> {
+  const res = await fetch(`${API_URL}/analyses/${id}/integrity`, { cache: "no-store" });
+  return handle(res);
+}
+
 export { API_URL };
