@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.core.security import get_extension
 from app.models.analysis import Analysis, Anomaly
 from app.schemas.analysis import (
     AnalysisDetail,
@@ -17,11 +18,13 @@ from app.schemas.analysis import (
     AnomalyOut,
     DatasetProfile,
     ScoreBreakdown,
+    SpssDictionary,
 )
 from app.services.anomaly_service import AnomalyService
 from app.services.file_service import FileService
 from app.services.profiling_service import ProfilingService
 from app.services.scoring_service import ScoringService
+from app.services.spss_service import SpssService
 from app.services.validation_service import ValidationService
 
 
@@ -34,10 +37,12 @@ class AnalysisService:
         self.anomalies = AnomalyService()
         self.validation = ValidationService()
         self.scoring = ScoringService(settings)
+        self.spss = SpssService()
 
     async def create_from_upload(self, upload: UploadFile, id_column: str | None = "identifiant") -> AnalysisDetail:
         stored = await self.files.save_upload(upload)
-        df = self.files.load_dataframe(stored.working_path)
+        loaded = self.files.load_dataset(stored.working_path)
+        df = loaded.dataframe
 
         # Prefer configured id column if present
         if id_column and id_column not in df.columns:
@@ -64,6 +69,9 @@ class AnalysisService:
             quality_score=score.total,
             score_detail_json=score.model_dump_json(),
             profile_json=profile.model_dump_json(),
+            dictionary_json=(
+                loaded.dictionary.model_dump_json() if loaded.dictionary is not None else None
+            ),
         )
         self.db.add(analysis)
 
@@ -110,6 +118,39 @@ class AnalysisService:
                 preview = []
                 columns = [c.name for c in profile.columns] if profile else []
         return self._to_detail(row, profile, score, preview, columns, row.anomalies)
+
+    def get_dictionary(self, analysis_id: str) -> SpssDictionary:
+        row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if not row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Analyse introuvable.",
+            )
+        dictionary = self._dictionary_from_row(row)
+        if dictionary is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Aucun dictionnaire SPSS pour cette analyse.",
+            )
+        return dictionary
+
+    def export_dictionary(
+        self,
+        analysis_id: str,
+        export_format: Literal["csv", "xlsx"] = "csv",
+    ) -> Path:
+        """Write dictionary-only export under data/exports/ — never microdata rows."""
+        dictionary = self.get_dictionary(analysis_id)
+        frame = self.spss.dictionary_to_frame(dictionary)
+        safe_stem = Path(dictionary.source_filename).stem
+        out_name = f"{analysis_id}__dictionnaire_{safe_stem}.{export_format}"
+        out_path = self.settings.exports_dir / out_name
+        self.settings.exports_dir.mkdir(parents=True, exist_ok=True)
+        if export_format == "csv":
+            frame.to_csv(out_path, index=False, encoding="utf-8-sig")
+        else:
+            frame.to_excel(out_path, index=False, engine="openpyxl")
+        return out_path
 
     def get_anomalies(
         self,
@@ -160,6 +201,7 @@ class AnalysisService:
         anomalies: list[Anomaly],
     ) -> AnalysisDetail:
         summary = self._to_summary(row)
+        dictionary = self._dictionary_from_row(row)
         return AnalysisDetail(
             **summary.model_dump(),
             score=score,
@@ -167,7 +209,23 @@ class AnalysisService:
             preview=preview,
             columns=columns,
             anomalies=[self._anomaly_out(a) for a in anomalies],
+            has_spss_dictionary=dictionary is not None,
+            dictionary=dictionary,
+            source_format=self._source_format(row),
         )
+
+    def _dictionary_from_row(self, row: Analysis) -> SpssDictionary | None:
+        if not row.dictionary_json:
+            return None
+        try:
+            return SpssDictionary.model_validate_json(row.dictionary_json)
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _source_format(row: Analysis) -> str:
+        ext = get_extension(row.original_filename).lstrip(".")
+        return ext or "unknown"
 
     @staticmethod
     def _anomaly_out(a: Anomaly) -> AnomalyOut:

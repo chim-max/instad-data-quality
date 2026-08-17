@@ -4,6 +4,7 @@ Ces fichiers sont **entièrement synthétiques**. Aucune donnée réelle de l'IN
 
 - Fichier propre : `collecte_djibouti_propre.csv` (320 lignes)
 - Fichier avec anomalies : `collecte_djibouti_anomalies.csv` / `collecte_djibouti_anomalies.xlsx` (328 lignes)
+- Démo SPSS exploratoire : `collecte_djibouti_demo.sav` (dictionnaire + aperçu limité)
 
 ## Inventaire
 

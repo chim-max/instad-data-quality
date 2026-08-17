@@ -46,6 +46,24 @@ export interface ScoreBreakdown {
   notes: Record<string, string>;
 }
 
+export interface SpssVariable {
+  name: string;
+  label?: string | null;
+  type_label: string;
+  spss_format?: string | null;
+  value_labels: Record<string, string>;
+  missing_values: string[];
+}
+
+export interface SpssDictionary {
+  source_filename: string;
+  row_count: number;
+  column_count: number;
+  variables: SpssVariable[];
+  engine: string;
+  notes: string[];
+}
+
 export interface AnalysisSummary {
   id: string;
   original_filename: string;
@@ -67,6 +85,9 @@ export interface AnalysisDetail extends AnalysisSummary {
   preview: Record<string, unknown>[];
   columns: string[];
   anomalies: Anomaly[];
+  has_spss_dictionary?: boolean;
+  dictionary?: SpssDictionary | null;
+  source_format?: string | null;
 }
 
 export interface AnalysisCreateResponse {
@@ -98,6 +119,15 @@ export async function listAnalyses(): Promise<AnalysisSummary[]> {
 export async function getAnalysis(id: string): Promise<AnalysisDetail> {
   const res = await fetch(`${API_URL}/analyses/${id}`, { cache: "no-store" });
   return handle(res);
+}
+
+export async function getDictionary(id: string): Promise<SpssDictionary> {
+  const res = await fetch(`${API_URL}/analyses/${id}/dictionary`, { cache: "no-store" });
+  return handle(res);
+}
+
+export function dictionaryExportUrl(id: string, format: "csv" | "xlsx" = "csv"): string {
+  return `${API_URL}/analyses/${id}/dictionary/export?format=${format}`;
 }
 
 export async function getAnomalies(

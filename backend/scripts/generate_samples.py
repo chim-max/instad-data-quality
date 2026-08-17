@@ -155,6 +155,44 @@ def inject_anomalies(df: pd.DataFrame, seed: int = 99) -> tuple[pd.DataFrame, di
     return dirty, doc
 
 
+def build_spss_demo() -> Path:
+    """Small non-confidential .sav with labels and defined missings for exploratory demo."""
+    import pyreadstat
+    from pyreadstat.pyclasses import MissingRange
+
+    df = pd.DataFrame(
+        {
+            "identifiant": [1, 2, 3, 4, 5, 5],
+            "region": [1.0, 2.0, 3.0, 99.0, 1.0, 1.0],
+            "sexe": [1.0, 2.0, 1.0, 9.0, 2.0, 2.0],
+            "age": [28.0, 41.0, 33.0, 25.0, None, 41.0],
+        }
+    )
+    column_labels = {
+        "identifiant": "Identifiant du menage",
+        "region": "Region de residence",
+        "sexe": "Sexe du repondant",
+        "age": "Age en annees",
+    }
+    value_labels = {
+        "region": {1.0: "Djibouti", 2.0: "Arta", 3.0: "Ali Sabieh", 99.0: "Non declare"},
+        "sexe": {1.0: "Homme", 2.0: "Femme", 9.0: "Non declare"},
+    }
+    missing_ranges = {
+        "region": [MissingRange(lo=99.0, hi=99.0)],
+        "sexe": [MissingRange(lo=9.0, hi=9.0)],
+    }
+    path = SAMPLES / "collecte_djibouti_demo.sav"
+    pyreadstat.write_sav(
+        df,
+        str(path),
+        column_labels=column_labels,
+        variable_value_labels=value_labels,
+        missing_ranges=missing_ranges,
+    )
+    return path
+
+
 def main() -> None:
     SAMPLES.mkdir(parents=True, exist_ok=True)
     clean = build_clean(320)
@@ -164,6 +202,7 @@ def main() -> None:
     dirty_csv = SAMPLES / "collecte_djibouti_anomalies.csv"
     dirty_xlsx = SAMPLES / "collecte_djibouti_anomalies.xlsx"
     doc_path = SAMPLES / "ANOMALIES_DOCUMENTATION.md"
+    sav_path = build_spss_demo()
 
     clean.to_csv(clean_csv, index=False)
     dirty.to_csv(dirty_csv, index=False)
@@ -176,6 +215,7 @@ def main() -> None:
         "",
         f"- Fichier propre : `{clean_csv.name}` ({len(clean)} lignes)",
         f"- Fichier avec anomalies : `{dirty_csv.name}` / `{dirty_xlsx.name}` ({len(dirty)} lignes)",
+        f"- Démo SPSS exploratoire : `{sav_path.name}` (dictionnaire + aperçu limité)",
         "",
         "## Inventaire",
         "",
@@ -198,6 +238,7 @@ def main() -> None:
     print(f"Generated: {clean_csv}")
     print(f"Generated: {dirty_csv}")
     print(f"Generated: {dirty_xlsx}")
+    print(f"Generated: {sav_path}")
     print(f"Generated: {doc_path}")
 
 

@@ -8,14 +8,16 @@ Montrer qu’un agent peut, **en local et sans Internet**, importer un fichier d
 
 Prototype du Concours National de Prototypage IA — Volet 1, Défi 2.
 
-## État actuel — Phase 1 (opérationnel)
+## État actuel — Phase 1 + SPSS exploratoire (opérationnel)
 
 | Capacité | Statut |
 |----------|--------|
-| Import CSV / Excel | Opérationnel |
+| Import CSV / Excel / SPSS (`.sav`) | Opérationnel |
 | Conservation de l’original + SHA-256 | Opérationnel |
 | Copie de travail | Opérationnel |
 | Aperçu et profil | Opérationnel |
+| Dictionnaire SPSS (libellés, codes, manquants définis) | Opérationnel |
+| Export dictionnaire seul (CSV/Excel) | Opérationnel |
 | Valeurs manquantes | Opérationnel |
 | Doublons | Opérationnel |
 | Score initial (complétude + unicité) | Opérationnel |
@@ -24,7 +26,7 @@ Prototype du Concours National de Prototypage IA — Volet 1, Défi 2.
 | Corrections / validation humaine | **Non opérationnel** (Phase 2) |
 | Rapport PDF | **Non opérationnel** (Phase 2) |
 
-Badge affiché dans l’interface : **Prototype – Phase 1**.
+Badge affiché dans l’interface : **Prototype – Phase 1 + SPSS**.
 
 ## Parcours de démonstration (5 minutes)
 

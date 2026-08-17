@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # File constraints
     max_upload_bytes: int = 20 * 1024 * 1024  # 20 Mo
-    allowed_extensions: tuple[str, ...] = (".csv", ".xlsx")
+    allowed_extensions: tuple[str, ...] = (".csv", ".xlsx", ".sav")
 
     # Storage paths (local only)
     data_root: Path = DATA_ROOT

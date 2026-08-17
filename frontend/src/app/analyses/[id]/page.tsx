@@ -62,9 +62,11 @@ export default function AnalysisDetailPage() {
   }, [analysis]);
 
   const fileType = analysis
-    ? analysis.original_filename.toLowerCase().endsWith(".xlsx")
-      ? "Excel (.xlsx)"
-      : "CSV (.csv)"
+    ? analysis.source_format === "sav" || analysis.original_filename.toLowerCase().endsWith(".sav")
+      ? "SPSS (.sav)"
+      : analysis.original_filename.toLowerCase().endsWith(".xlsx")
+        ? "Excel (.xlsx)"
+        : "CSV (.csv)"
     : "";
 
   async function copySha() {
@@ -106,6 +108,14 @@ export default function AnalysisDetailPage() {
         >
           Nouvelle analyse
         </Link>
+        {analysis.has_spss_dictionary ? (
+          <Link
+            href={`/analyses/${analysis.id}/dictionnaire`}
+            className="rounded-md bg-[var(--instad-blue)] px-3 py-2 text-sm font-semibold text-white"
+          >
+            Dictionnaire des variables
+          </Link>
+        ) : null}
         <Link
           href="/historique"
           className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-2 text-sm text-[var(--instad-blue)]"

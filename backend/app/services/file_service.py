@@ -12,6 +12,8 @@ from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import Settings
 from app.core.security import get_extension, sha256_file, validate_upload
+from app.schemas.analysis import SpssDictionary
+from app.services.spss_service import SpssService
 
 
 @dataclass
@@ -26,9 +28,17 @@ class StoredFile:
     mime_hint: str
 
 
+@dataclass
+class LoadedDataset:
+    dataframe: pd.DataFrame
+    dictionary: SpssDictionary | None = None
+    source_format: str = "csv"
+
+
 class FileService:
     def __init__(self, settings: Settings):
         self.settings = settings
+        self.spss = SpssService()
 
     async def save_upload(self, upload: UploadFile) -> StoredFile:
         safe_name = validate_upload(upload, self.settings)
@@ -40,7 +50,6 @@ class FileService:
         working_path = self.settings.working_dir / stored_filename
 
         if original_path.exists():
-            # UUID collision is extremely unlikely; refuse rather than overwrite.
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Conflit de stockage : le fichier original existe déjà.",
@@ -83,11 +92,15 @@ class FileService:
                 detail="Fichier vide.",
             )
 
-        # Working copy — original remains untouched afterwards
         shutil.copy2(original_path, working_path)
         digest = sha256_file(original_path)
 
-        mime_hint = "text/csv" if ext == ".csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        mime_map = {
+            ".csv": "text/csv",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".sav": "application/x-spss-sav",
+        }
+        mime_hint = mime_map.get(ext, "application/octet-stream")
 
         return StoredFile(
             analysis_id=analysis_id,
@@ -100,14 +113,26 @@ class FileService:
             mime_hint=mime_hint,
         )
 
-    def load_dataframe(self, path: Path) -> pd.DataFrame:
-        """Load CSV or Excel from a local path (working copy preferred)."""
+    def load_dataset(self, path: Path) -> LoadedDataset:
+        """Load a working copy. For .sav, also extract the SPSS dictionary."""
         ext = get_extension(path.name)
         try:
             if ext == ".csv":
-                return pd.read_csv(path)
+                return LoadedDataset(dataframe=pd.read_csv(path), source_format="csv")
             if ext == ".xlsx":
-                return pd.read_excel(path, engine="openpyxl")
+                return LoadedDataset(
+                    dataframe=pd.read_excel(path, engine="openpyxl"),
+                    source_format="xlsx",
+                )
+            if ext == ".sav":
+                dataframe, dictionary = self.spss.read_with_dictionary(path)
+                return LoadedDataset(
+                    dataframe=dataframe,
+                    dictionary=dictionary,
+                    source_format="sav",
+                )
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -117,6 +142,9 @@ class FileService:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Extension non supportée pour lecture : {ext}",
         )
+
+    def load_dataframe(self, path: Path) -> pd.DataFrame:
+        return self.load_dataset(path).dataframe
 
     def assert_original_intact(self, original_path: Path, expected_sha256: str) -> bool:
         if not original_path.exists():

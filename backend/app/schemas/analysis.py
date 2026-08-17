@@ -72,12 +72,33 @@ class AnalysisSummary(BaseModel):
     to_verify_count: int = 0
 
 
+class SpssVariable(BaseModel):
+    name: str
+    label: str | None = None
+    type_label: str
+    spss_format: str | None = None
+    value_labels: dict[str, str] = Field(default_factory=dict)
+    missing_values: list[str] = Field(default_factory=list)
+
+
+class SpssDictionary(BaseModel):
+    source_filename: str
+    row_count: int
+    column_count: int
+    variables: list[SpssVariable] = Field(default_factory=list)
+    engine: str = "pyreadstat"
+    notes: list[str] = Field(default_factory=list)
+
+
 class AnalysisDetail(AnalysisSummary):
     score: ScoreBreakdown | None = None
     profile: DatasetProfile | None = None
     preview: list[dict[str, Any]] = Field(default_factory=list)
     columns: list[str] = Field(default_factory=list)
     anomalies: list[AnomalyOut] = Field(default_factory=list)
+    has_spss_dictionary: bool = False
+    dictionary: SpssDictionary | None = None
+    source_format: str | None = None
 
 
 class AnalysisCreateResponse(BaseModel):

@@ -17,8 +17,8 @@ export default function NouvelleAnalysePage() {
   function acceptFile(next: File | null) {
     if (!next) return;
     const name = next.name.toLowerCase();
-    if (!name.endsWith(".csv") && !name.endsWith(".xlsx")) {
-      setError("Formats acceptés uniquement : CSV (.csv) ou Excel (.xlsx).");
+    if (!name.endsWith(".csv") && !name.endsWith(".xlsx") && !name.endsWith(".sav")) {
+      setError("Formats acceptés uniquement : CSV (.csv), Excel (.xlsx) ou SPSS (.sav).");
       setFile(null);
       return;
     }
@@ -34,14 +34,18 @@ export default function NouvelleAnalysePage() {
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     if (!file) {
-      setError("Veuillez sélectionner un fichier CSV ou Excel avant d’analyser.");
+      setError("Veuillez sélectionner un fichier CSV, Excel ou SPSS avant d’analyser.");
       return;
     }
     setLoading(true);
     setError(null);
     try {
       const result = await createAnalysis(file, idColumn || "identifiant");
-      router.push(`/analyses/${result.analysis.id}`);
+      const next =
+        result.analysis.has_spss_dictionary
+          ? `/analyses/${result.analysis.id}/dictionnaire`
+          : `/analyses/${result.analysis.id}`;
+      router.push(next);
     } catch (err) {
       setError(
         err instanceof Error
@@ -82,14 +86,14 @@ export default function NouvelleAnalysePage() {
             Déposez un fichier ici, ou choisissez-le sur votre ordinateur
           </p>
           <p className="mt-2 text-xs text-[var(--instad-muted)]">
-            Formats acceptés : <strong>.csv</strong>, <strong>.xlsx</strong> · Taille maximale :{" "}
-            <strong>20 Mo</strong>
+            Formats acceptés : <strong>.csv</strong>, <strong>.xlsx</strong>, <strong>.sav</strong> ·
+            Taille maximale : <strong>20 Mo</strong>
           </p>
           <label className="mt-4 inline-flex cursor-pointer rounded-md bg-white px-4 py-2 text-sm font-semibold text-[var(--instad-blue)] shadow-sm ring-1 ring-[var(--instad-border)]">
             Choisir un fichier
             <input
               type="file"
-              accept=".csv,.xlsx"
+              accept=".csv,.xlsx,.sav,application/x-spss-sav"
               className="hidden"
               onChange={(e) => acceptFile(e.target.files?.[0] ?? null)}
             />
