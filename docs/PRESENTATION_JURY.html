@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Présentation jury — INSTAD Data Quality AI</title>
+  <style>
+    :root {
+      --blue: #0b3d91;
+      --blue-dark: #072a66;
+      --blue-soft: #e8eef8;
+      --orange: #e87722;
+      --slate: #334155;
+      --muted: #64748b;
+      --border: #dbe3f0;
+      --ok: #0f766e;
+      --warn: #b45309;
+      --white: #ffffff;
+      --bg: #f5f7fb;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "Source Sans 3", Calibri, sans-serif;
+      color: var(--slate);
+      background: var(--bg);
+      line-height: 1.45;
+    }
+
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.85rem 1.25rem;
+      background: var(--blue);
+      color: var(--white);
+      box-shadow: 0 1px 0 rgba(0,0,0,0.08);
+    }
+
+    .toolbar p {
+      margin: 0;
+      font-size: 0.9rem;
+      max-width: 42rem;
+    }
+
+    .toolbar strong { color: #fff; }
+
+    .toolbar button {
+      border: 0;
+      border-radius: 6px;
+      background: var(--orange);
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.95rem;
+      padding: 0.65rem 1.1rem;
+      cursor: pointer;
+    }
+
+    .toolbar button:hover { filter: brightness(1.05); }
+
+    .hint {
+      font-size: 0.8rem;
+      opacity: 0.9;
+      margin-top: 0.25rem;
+    }
+
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 1.25rem 1rem 3rem;
+    }
+
+    .cover, .slide, .annex {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.4rem 1.5rem 1.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .cover {
+      border-top: 6px solid var(--blue);
+      text-align: left;
+    }
+
+    .eyebrow {
+      margin: 0 0 0.5rem;
+      font-size: 0.75rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    h1 {
+      margin: 0 0 0.35rem;
+      font-size: 1.85rem;
+      color: var(--blue-dark);
+      line-height: 1.2;
+    }
+
+    h2 {
+      margin: 0 0 0.85rem;
+      font-size: 1.25rem;
+      color: var(--blue-dark);
+      border-bottom: 2px solid var(--blue-soft);
+      padding-bottom: 0.45rem;
+    }
+
+    h3 {
+      margin: 1rem 0 0.4rem;
+      font-size: 1rem;
+      color: var(--blue);
+    }
+
+    .meta {
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin: 0.35rem 0;
+    }
+
+    .badge {
+      display: inline-block;
+      margin: 0.75rem 0.4rem 0 0;
+      padding: 0.25rem 0.6rem;
+      border-radius: 999px;
+      background: var(--blue-soft);
+      color: var(--blue-dark);
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    .badge.orange {
+      background: #fff1e6;
+      color: #9a4b10;
+    }
+
+    .say {
+      margin: 0.85rem 0 0;
+      padding: 0.85rem 1rem;
+      background: var(--blue-soft);
+      border-left: 4px solid var(--blue);
+      border-radius: 0 8px 8px 0;
+      font-style: italic;
+    }
+
+    ul, ol {
+      margin: 0.4rem 0 0.2rem;
+      padding-left: 1.2rem;
+    }
+
+    li { margin: 0.28rem 0; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 0.6rem;
+      font-size: 0.9rem;
+    }
+
+    th, td {
+      border: 1px solid var(--border);
+      padding: 0.5rem 0.55rem;
+      vertical-align: top;
+      text-align: left;
+    }
+
+    th {
+      background: var(--blue-soft);
+      color: var(--blue-dark);
+      font-weight: 700;
+    }
+
+    tr:nth-child(even) td { background: #fafbfd; }
+
+    .status-yes { color: var(--ok); font-weight: 700; }
+    .status-later { color: var(--warn); font-weight: 600; }
+
+    pre.flow {
+      margin: 0.6rem 0 0;
+      padding: 0.9rem 1rem;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      overflow-x: auto;
+      line-height: 1.5;
+    }
+
+    .time {
+      float: right;
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-weight: 600;
+      margin-top: 0.15rem;
+    }
+
+    .checklist label {
+      display: block;
+      margin: 0.35rem 0;
+    }
+
+    footer.doc-footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.8rem;
+      margin-top: 1.5rem;
+    }
+
+    @media print {
+      body { background: #fff; }
+      .toolbar { display: none !important; }
+      main { max-width: none; padding: 0; margin: 0; }
+      .cover, .slide, .annex {
+        border: 1px solid #ccc;
+        border-radius: 0;
+        margin: 0 0 0.4cm;
+        padding: 0.7cm 0.8cm;
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .cover { border-top: 5pt solid var(--blue); }
+      h1 { font-size: 20pt; }
+      h2 { font-size: 14pt; }
+      table { font-size: 9.5pt; }
+      pre.flow { background: #111 !important; color: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .say, th, .badge, tr:nth-child(even) td {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      a { color: inherit; text-decoration: none; }
+      @page {
+        size: A4;
+        margin: 12mm;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div>
+      <p><strong>Exporter en PDF :</strong> cliquez sur le bouton, puis choisissez « Enregistrer au format PDF » / « Microsoft Print to PDF ».</p>
+      <p class="hint">Astuce : marges « Par défaut », activer « Graphiques d’arrière-plan » pour conserver les couleurs.</p>
+    </div>
+    <button type="button" onclick="window.print()">Télécharger / Imprimer en PDF</button>
+  </div>
+
+  <main>
+    <section class="cover">
+      <p class="eyebrow">Concours « Défi IA » · République de Djibouti</p>
+      <h1>INSTAD Data Quality AI</h1>
+      <p class="meta"><strong>Sujet 1</strong> — Gouvernance, données souveraines et cybersécurité</p>
+      <p class="meta"><strong>Défi 2</strong> — IA pour la gouvernance des données publiques et l’aide à la décision</p>
+      <p class="meta">Présentation jury · Pitch + script de démonstration</p>
+      <span class="badge">Durée orale 8–10 min</span>
+      <span class="badge orange">Démo live 3–5 min</span>
+      <span class="badge">Prototype local · Phase 1 + SPSS</span>
+    </section>
+
+    <section class="slide">
+      <span class="time">30 s</span>
+      <h2>1. Accroche</h2>
+      <p><strong>Titre :</strong> INSTAD Data Quality AI</p>
+      <p><strong>Sous-titre :</strong> Un agent local d’appurement pour des données publiques fiables</p>
+      <div class="say">
+        « Avant d’aider à décider, il faut pouvoir faire confiance aux données. Notre prototype détecte les défauts d’un fichier de collecte, explique les anomalies, calcule un score de qualité, et le fait <strong>en local</strong>, sans envoyer de données hors de Djibouti. »
+      </div>
+    </section>
+
+    <section class="slide">
+      <span class="time">1 min</span>
+      <h2>2. Contexte TDR</h2>
+      <h3>Enjeux du sujet 1</h3>
+      <ul>
+        <li>Moderniser les services publics</li>
+        <li>Améliorer la <strong>gouvernance et la qualité</strong> des données publiques</li>
+        <li>Protéger les systèmes et respecter la <strong>souveraineté</strong> des données</li>
+      </ul>
+      <h3>Risque sans encadrement</h3>
+      <p>Des données sensibles qui transitent vers des services hors territoire, et des décisions basées sur des fichiers sales.</p>
+      <h3>Notre positionnement</h3>
+      <p>Nous répondons à la <strong>problématique 2</strong> : détecter et traiter les erreurs, doublons, incohérences et manquants dans les bases publiques pour produire des informations fiables pour l’aide à la décision.</p>
+    </section>
+
+    <section class="slide">
+      <span class="time">45 s</span>
+      <h2>3. Problématique choisie</h2>
+      <h3>Question du TDR</h3>
+      <p>Comment utiliser l’IA pour détecter et corriger les erreurs, doublons, incohérences et données manquantes dans les bases publiques ?</p>
+      <h3>Ce que ça implique concrètement pour l’INSTAD</h3>
+      <ul>
+        <li>Fichiers de collecte encore bruts (CSV, Excel, SPSS)</li>
+        <li>Indicateurs faussés si manquants / doublons / formats / incohérences / atypiques passent inaperçus</li>
+        <li>Besoin d’un outil <strong>exécutable</strong>, <strong>testable</strong>, <strong>démontrable</strong> — pas d’une étude théorique</li>
+      </ul>
+    </section>
+
+    <section class="slide">
+      <span class="time">1 min</span>
+      <h2>4. Livrable attendu vs notre réponse</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Attendu TDR</th>
+            <th>Notre prototype aujourd’hui</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>Analyser un jeu synthétique</td><td class="status-yes">Oui — jeux Djibouti fictifs documentés</td></tr>
+          <tr><td>Détecter manquants</td><td class="status-yes">Oui</td></tr>
+          <tr><td>Détecter doublons</td><td class="status-yes">Oui</td></tr>
+          <tr><td>Formats invalides</td><td class="status-later">Prévu Phase 2 (architecture prête)</td></tr>
+          <tr><td>Incohérences logiques</td><td class="status-later">Prévu Phase 2 (règles métier)</td></tr>
+          <tr><td>Valeurs atypiques</td><td class="status-later">Prévu Phase 2 (IQR + Isolation Forest)</td></tr>
+          <tr><td>Score de qualité</td><td class="status-yes">Oui (transparent, pondéré)</td></tr>
+          <tr><td>Expliquer les anomalies</td><td class="status-yes">Oui</td></tr>
+          <tr><td>Proposer corrections / vérifications</td><td class="status-later">Structure prête ; validation humaine Phase 2</td></tr>
+          <tr><td>Tableau de bord</td><td class="status-yes">Oui (score, résumé, historique)</td></tr>
+          <tr><td>Rapport d’anomalies</td><td class="status-yes">Oui à l’écran ; export PDF Phase 2</td></tr>
+          <tr><td>Test devant jury sur un nouveau fichier</td><td class="status-yes">Oui — import live CSV / Excel / .sav</td></tr>
+        </tbody>
+      </table>
+      <div class="say">
+        « Nous livrons un prototype <strong>fonctionnel</strong> sur le cœur du parcours. La Phase 2 complète le contrôle intelligent et la validation humaine des corrections — sans jamais corriger sans humain. »
+      </div>
+    </section>
+
+    <section class="slide">
+      <span class="time">20 s</span>
+      <h2>5. Notre solution en une phrase</h2>
+      <p><strong>INSTAD Data Quality AI</strong> est un prototype <strong>local</strong> qui :</p>
+      <ol>
+        <li>importe un fichier de collecte,</li>
+        <li><strong>protège l’original</strong> (copie de travail + empreinte SHA-256),</li>
+        <li>profile le jeu,</li>
+        <li>détecte les anomalies Phase 1,</li>
+        <li>affiche un <strong>score</strong> et un <strong>tableau de bord</strong>,</li>
+        <li>et pour SPSS, extrait un <strong>dictionnaire des variables</strong> sans exporter les microdonnées.</li>
+      </ol>
+    </section>
+
+    <section class="slide">
+      <span class="time">1 min</span>
+      <h2>6. Architecture &amp; souveraineté</h2>
+      <pre class="flow">Fichier uploadé
+   → originals/  (immuable + SHA-256)
+   → working/    (analyse seule)
+   → profil + détection + score
+   → SQLite (historique)
+   → UI Next.js (tableau de bord)</pre>
+      <h3>Pourquoi ça répond au TDR « données souveraines »</h3>
+      <ul>
+        <li>Exécution <strong>100 % locale</strong> (pas de cloud obligatoire)</li>
+        <li>Aucune donnée envoyée hors machine</li>
+        <li>Original <strong>jamais modifié</strong></li>
+        <li>Export SPSS limité au <strong>dictionnaire</strong> (pas d’export automatique des données individuelles)</li>
+        <li>Traçabilité : historique + empreinte</li>
+      </ul>
+      <p><strong>Stack :</strong> FastAPI + Pandas + SQLite · Next.js · pyreadstat (SPSS)</p>
+    </section>
+
+    <section class="slide">
+      <span class="time">4 min</span>
+      <h2>7. Script de démonstration live</h2>
+      <h3>Préparer avant</h3>
+      <ul>
+        <li>Backend : <code>http://127.0.0.1:8000</code></li>
+        <li>Frontend : <code>http://127.0.0.1:3000</code></li>
+        <li>Fichier A : <code>data/samples/collecte_djibouti_anomalies.csv</code></li>
+        <li>Fichier B (optionnel SPSS) : <code>data/samples/collecte_djibouti_demo.sav</code></li>
+      </ul>
+      <h3>Scénario</h3>
+      <ol>
+        <li><strong>Tableau de bord</strong> — « Voici l’outil d’aide à la décision : analyses, scores, anomalies. »</li>
+        <li><strong>Nouvelle analyse</strong> — importer le CSV d’anomalies.</li>
+        <li>Montrer <strong>Original protégé</strong> + SHA-256.</li>
+        <li>Montrer le <strong>score</strong> : complétude + unicité actives ; validité / cohérence / atypiques réservés Phase 2.</li>
+        <li>Montrer <strong>manquants</strong> et <strong>doublons</strong> avec explications en français.</li>
+        <li>Montrer l’<strong>aperçu</strong> (cellules « manquant »).</li>
+        <li>(Option) Importer le <code>.sav</code> → <strong>Dictionnaire des variables</strong> → export CSV du dictionnaire seul.</li>
+        <li><strong>Historique</strong> — traçabilité.</li>
+        <li>Dire clairement ce qui est <strong>Phase 2</strong> (carte déjà visible dans l’UI).</li>
+      </ol>
+      <div class="say">
+        « Sur un fichier que vous nous donnez aujourd’hui, le même parcours s’applique : import, protection, détection, score, explication. »
+      </div>
+    </section>
+
+    <section class="slide">
+      <span class="time">1 min</span>
+      <h2>8. Alignement critères d’évaluation</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Critère jury</th>
+            <th>Notre réponse</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Taux de détection correcte</td>
+            <td>Manquants / doublons déterministes et testés (Pytest) ; anomalies synthétiques documentées</td>
+          </tr>
+          <tr>
+            <td>Taux de faux positifs</td>
+            <td>Détecteurs Phase 1 simples et explicables ; atypiques Phase 2 en « à vérifier » pour limiter les faux positifs</td>
+          </tr>
+          <tr>
+            <td>Pertinence des corrections</td>
+            <td>Aucune correction auto ; propositions structurées ; validation humaine obligatoire (Phase 2)</td>
+          </tr>
+          <tr>
+            <td>Clarté des explications</td>
+            <td>Messages en français, catégorie, sévérité, localisation (colonne / ligne)</td>
+          </tr>
+          <tr>
+            <td>Utilité des indicateurs</td>
+            <td>Score /100, répartition, historique, intégrité du fichier</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="slide">
+      <span class="time">30 s</span>
+      <h2>9. Jeux de données &amp; dictionnaire</h2>
+      <p><strong>Ressources TDR :</strong> jeux synthétiques + dictionnaire + anomalies connues.</p>
+      <p>Nous fournissons :</p>
+      <ul>
+        <li><code>collecte_djibouti_propre.csv</code></li>
+        <li><code>collecte_djibouti_anomalies.csv</code> / <code>.xlsx</code></li>
+        <li><code>collecte_djibouti_demo.sav</code></li>
+        <li><code>ANOMALIES_DOCUMENTATION.md</code> (inventaire des défauts injectés)</li>
+        <li>Dictionnaire SPSS extrait automatiquement depuis le <code>.sav</code></li>
+      </ul>
+      <p><strong>Aucun fichier réel confidentiel INSTAD dans la démo.</strong></p>
+    </section>
+
+    <section class="slide">
+      <span class="time">45 s</span>
+      <h2>10. Feuille de route Phase 2</h2>
+      <p>Sans sur-promettre :</p>
+      <ol>
+        <li>Validité (types, dates, domaines) — Pandera / règles</li>
+        <li>Cohérence inter-colonnes (règles métier INSTAD)</li>
+        <li>Atypiques : IQR + Isolation Forest (« à vérifier »)</li>
+        <li>Écran de validation humaine (corriger / ignorer / vérifier)</li>
+        <li>Copie corrigée <strong>uniquement après validation</strong></li>
+        <li>Rapport final (JSON puis PDF)</li>
+        <li>Calibration avec un fichier officiel <strong>anonymisé</strong> + règles métier INSTAD</li>
+      </ol>
+    </section>
+
+    <section class="slide">
+      <span class="time">30 s</span>
+      <h2>11. Pourquoi nous</h2>
+      <ul>
+        <li><strong>Conforme au TDR</strong> : outil exécutable, pas une présentation PowerPoint seule</li>
+        <li><strong>Souverain</strong> : local, traçable, original intact</li>
+        <li><strong>Honnête</strong> : ce qui marche / ce qui vient est affiché dans l’UI</li>
+        <li><strong>Adapté INSTAD</strong> : formats de collecte (CSV, Excel, SPSS)</li>
+        <li><strong>Prêt pour le jury</strong> : tests automatiques + démo sur nouveau fichier</li>
+      </ul>
+    </section>
+
+    <section class="slide">
+      <span class="time">30 s</span>
+      <h2>12. Demande &amp; conclusion</h2>
+      <h3>Demande au jury / à l’INSTAD</h3>
+      <ol>
+        <li>Valider l’approche « humain dans la boucle »</li>
+        <li>Fournir un extrait <strong>anonymisé</strong> et le <strong>dictionnaire / règles métier</strong> pour Phase 2</li>
+        <li>Confirmer les formats prioritaires (CSV, Excel, <code>.sav</code>)</li>
+      </ol>
+      <div class="say">
+        « Des données publiques de qualité sont un prérequis à une IA de décision utile. INSTAD Data Quality AI commence par rendre ces défauts <strong>visibles, mesurables et gouvernables</strong> — sur le territoire, sous contrôle humain. »
+      </div>
+    </section>
+
+    <section class="annex">
+      <h2>Annexe A — Phrases anti-piège</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Question</th>
+            <th>Réponse courte</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>« C’est vraiment de l’IA ? »</td>
+            <td>Oui pour la trajectoire (détection assistée, atypiques ML en Phase 2). Phase 1 pose le socle déterministe + score + gouvernance. L’IA s’active là où le bruit est élevé.</td>
+          </tr>
+          <tr>
+            <td>« Où vont les données ? »</td>
+            <td>Nulle part : disque local + SQLite local.</td>
+          </tr>
+          <tr>
+            <td>« Vous corrigez automatiquement ? »</td>
+            <td>Non. Jamais sans validation humaine.</td>
+          </tr>
+          <tr>
+            <td>« Et les données SPSS confidentielles ? »</td>
+            <td>Original protégé ; export dictionnaire seulement.</td>
+          </tr>
+          <tr>
+            <td>« Que manque-t-il pour le livrable complet TDR ? »</td>
+            <td>Formats invalides, incohérences, atypiques, validation des corrections, rapport PDF — Phase 2, déjà architecturée.</td>
+          </tr>
+          <tr>
+            <td>« Comment mesurez-vous la détection ? »</td>
+            <td>Jeux synthétiques à anomalies connues + tests Pytest + démo live.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="annex">
+      <h2>Annexe B — Checklist jour J</h2>
+      <div class="checklist">
+        <label><input type="checkbox" /> PC chargé, pas de dépendance Internet pour la démo</label>
+        <label><input type="checkbox" /> Backend + frontend démarrés</label>
+        <label><input type="checkbox" /> Fichier anomalies + fichier .sav prêts sur le Bureau / chemin court</label>
+        <label><input type="checkbox" /> Navigateur en plein écran, zoom lisible</label>
+        <label><input type="checkbox" /> Une personne « orateur », une personne « souris » si possible</label>
+        <label><input type="checkbox" /> Plan B : captures / vidéo courte si plantage live</label>
+        <label><input type="checkbox" /> Ne pas promettre IQR / Isolation Forest / PDF comme déjà faits</label>
+      </div>
+    </section>
+
+    <footer class="doc-footer">
+      Document interne équipe — Concours Défi IA · Défi 2 · Prototype INSTAD Data Quality AI
+    </footer>
+  </main>
+</body>
+</html>

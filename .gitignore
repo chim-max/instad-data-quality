@@ -13,9 +13,12 @@ venv/
 data/originals/*
 data/working/*
 data/exports/*
+data/incoming_sav/*
 !data/originals/.gitkeep
 !data/working/.gitkeep
 !data/exports/.gitkeep
+!data/incoming_sav/.gitkeep
+!data/incoming_sav/README.md
 !data/samples/
 data/*.db
 *.db
