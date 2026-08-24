@@ -7,18 +7,21 @@ Volet 1, Défi 2 : IA pour la gouvernance des données publiques et l'aide à la
 
 Ce projet est **indépendant** de INSTAD Insight AI.
 
-## Fonctionnalités Phase 1 (+ support exploratoire SPSS)
+## Fonctionnalités Phase 1 + Phase 2 (partielle)
 
 - Import CSV / Excel (`.xlsx`) / SPSS (`.sav`)
 - Conservation sécurisée de l'original (SHA-256, dossiers séparés)
 - Aperçu du dataset
 - Profil général (types, manquants, uniques)
 - Détection des valeurs manquantes et des doublons
-- Score de qualité transparent /100 (complétude + unicité actives)
-- Dictionnaire SPSS (libellés, types, codes, manquants définis) + export CSV/Excel du dictionnaire uniquement
+- **Validité des codes SPSS** (hors domaine vs libellés de valeurs)
+- Score de qualité transparent /100 (complétude + unicité + validité si dictionnaire)
+- Dictionnaire SPSS + export CSV/Excel du dictionnaire uniquement
 - Interface web en français
 - Fichiers synthétiques de démonstration (dont `collecte_djibouti_demo.sav`)
 - Tests automatiques Pytest
+
+**Encore Phase 2 (à venir)** : cohérence inter-colonnes, IQR, Isolation Forest, validation humaine, copie corrigée, rapport PDF.
 
 ## Architecture
 

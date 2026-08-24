@@ -118,6 +118,8 @@ export function categoryLabel(category: string): string {
     missing: "Valeurs manquantes",
     duplicate: "Doublons",
     duplicate_id: "Identifiants dupliqués",
+    invalid_domain: "Hors domaine (codes)",
+    validity_summary: "Synthèse validité",
   };
   return map[category] ?? category;
 }

@@ -201,8 +201,9 @@ export default function AnalysisDetailPage() {
               <div>
                 <ScoreBar score={analysis.score.total} />
                 <p className="mt-4 rounded-md border border-[var(--instad-border)] bg-[var(--instad-blue-soft)]/40 px-3 py-3 text-sm text-[var(--instad-slate)]">
-                  Ce score de Phase 1 repose actuellement sur la complétude et l’unicité. La validité,
-                  la cohérence et les valeurs atypiques seront intégrées dans la Phase 2.
+                  {analysis.score.notes?.validity_status === "active"
+                    ? "Score actif : complétude, unicité et validité des codes SPSS. Cohérence et atypiques restent en Phase 2."
+                    : "Score actif : complétude et unicité. La validité s’active automatiquement quand un dictionnaire SPSS codé est présent."}
                 </p>
                 <ul className="mt-3 space-y-1 text-sm text-[var(--instad-slate)]">
                   <li>
@@ -213,8 +214,13 @@ export default function AnalysisDetailPage() {
                     Unicité : <strong>{analysis.score.uniqueness}</strong> /{" "}
                     {analysis.score.weights.uniqueness}
                   </li>
+                  <li>
+                    Validité : <strong>{analysis.score.validity}</strong> /{" "}
+                    {analysis.score.weights.validity}
+                    {analysis.score.notes?.validity_status === "active" ? " (active)" : " (réservée)"}
+                  </li>
                   <li className="text-[var(--instad-muted)]">
-                    Validité, cohérence, atypiques : réservés (Phase 2)
+                    Cohérence, atypiques : réservés (Phase 2)
                   </li>
                 </ul>
               </div>
@@ -228,7 +234,7 @@ export default function AnalysisDetailPage() {
         </SectionCard>
 
         {/* D. Résumé anomalies */}
-        <SectionCard title="D. Résumé des anomalies (Phase 1)">
+        <SectionCard title="D. Résumé des anomalies">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-md bg-[var(--instad-blue-soft)]/50 p-3">
               <p className="text-xs text-[var(--instad-muted)]">Cellules manquantes</p>
@@ -305,6 +311,8 @@ export default function AnalysisDetailPage() {
               <option value="missing">Valeurs manquantes</option>
               <option value="duplicate">Doublons</option>
               <option value="duplicate_id">Identifiants dupliqués</option>
+              <option value="invalid_domain">Hors domaine (codes)</option>
+              <option value="validity_summary">Synthèse validité</option>
             </select>
           }
         >
@@ -342,12 +350,10 @@ export default function AnalysisDetailPage() {
           action={<Phase2Badge />}
         >
           <p className="mb-3 text-sm text-[var(--instad-slate)]">
-            Fonctionnalités prévues — <strong>non opérationnelles</strong> dans ce prototype Phase 1 :
+            Déjà amorcé : <strong>validité des codes SPSS</strong>. Encore{" "}
+            <strong>non opérationnel</strong> :
           </p>
           <ul className="grid gap-2 text-sm text-[var(--instad-slate)] sm:grid-cols-2">
-            <li className="rounded-md border border-dashed border-[var(--instad-border)] px-3 py-2">
-              Contrôle des types et formats
-            </li>
             <li className="rounded-md border border-dashed border-[var(--instad-border)] px-3 py-2">
               Règles d’incohérence entre colonnes
             </li>

@@ -12,10 +12,15 @@ import {
 import { ScoreBreakdown } from "@/lib/api";
 
 export function ScoreChart({ score }: { score: ScoreBreakdown }) {
+  const validityActive = score.notes?.validity_status === "active";
   const data = [
     { name: "Complétude", value: score.completeness, max: score.weights.completeness },
     { name: "Unicité", value: score.uniqueness, max: score.weights.uniqueness },
-    { name: "Validité*", value: score.validity, max: score.weights.validity },
+    {
+      name: validityActive ? "Validité" : "Validité*",
+      value: score.validity,
+      max: score.weights.validity,
+    },
     { name: "Cohérence*", value: score.coherence, max: score.weights.coherence },
     { name: "Atypiques*", value: score.outliers, max: score.weights.outliers },
   ];
@@ -37,7 +42,9 @@ export function ScoreChart({ score }: { score: ScoreBreakdown }) {
         </BarChart>
       </ResponsiveContainer>
       <p className="mt-2 text-xs text-[var(--instad-muted)]">
-        * Dimensions réservées en Phase 1 (score plein jusqu&apos;à l&apos;activation des détecteurs).
+        {validityActive
+          ? "* Cohérence et atypiques encore réservés. Validité active sur dictionnaire SPSS."
+          : "* Validité / cohérence / atypiques réservés tant qu’aucun dictionnaire codé n’est disponible."}
       </p>
     </div>
   );

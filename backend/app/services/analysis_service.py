@@ -50,7 +50,7 @@ class AnalysisService:
 
         profile = self.profiling.profile(df)
         detected = self.anomalies.detect_all(df, id_column=id_column)
-        detected.extend(self.validation.validate(df))
+        detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
         score = self.scoring.compute(profile, detected)
         preview = self.profiling.preview(df)
 

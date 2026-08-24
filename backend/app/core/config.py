@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="INSTAD_DQ_", env_file=".env", extra="ignore")
 
     app_name: str = "INSTAD Data Quality AI"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     api_prefix: str = "/api/v1"
     debug: bool = True
 

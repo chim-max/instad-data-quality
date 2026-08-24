@@ -1,4 +1,8 @@
-"""Transparent quality score on 100 (Phase 1: completeness + uniqueness active)."""
+"""Transparent quality score on 100.
+
+Phase 1: completeness + uniqueness.
+Phase 2 (partial): validity active when SPSS domain checks ran.
+"""
 
 from __future__ import annotations
 
@@ -22,9 +26,11 @@ class ScoringService:
 
         completeness = self._score_completeness(profile, weights["completeness"])
         uniqueness = self._score_uniqueness(profile, weights["uniqueness"])
+        validity, validity_note, validity_active = self._score_validity(
+            anomalies, weights["validity"]
+        )
 
-        # Phase 1: other dimensions reserved (full points until detectors exist)
-        validity = weights["validity"]
+        # Still reserved until dedicated detectors ship
         coherence = weights["coherence"]
         outliers = weights["outliers"]
 
@@ -37,17 +43,19 @@ class ScoringService:
                 "20 points selon la part de lignes non dupliquées "
                 "(doublons exacts)."
             ),
-            "validity": "20 points réservés (formats/types) — Phase 2. Score plein pour l'instant.",
+            "validity": validity_note,
             "coherence": "20 points réservés (règles inter-colonnes) — Phase 2. Score plein pour l'instant.",
             "outliers": "10 points réservés (IQR / Isolation Forest) — Phase 2. Score plein pour l'instant.",
         }
+        if validity_active:
+            notes["validity_status"] = "active"
+        else:
+            notes["validity_status"] = "reserved"
 
-        # Slight penalty note from anomaly counts for transparency (does not alter reserved dims yet)
         error_anomalies = [a for a in anomalies if a.severity == "error"]
         if error_anomalies:
-            notes["phase1_detected_errors"] = (
-                f"{len(error_anomalies)} anomalie(s) de type erreur détectée(s) "
-                "(manquantes / doublons)."
+            notes["detected_errors"] = (
+                f"{len(error_anomalies)} anomalie(s) de type erreur détectée(s)."
             )
 
         total = round(completeness + uniqueness + validity + coherence + outliers, 2)
@@ -75,6 +83,39 @@ class ScoringService:
     def _score_uniqueness(profile: DatasetProfile, weight: float) -> float:
         if profile.row_count == 0:
             return 0.0
-        # duplicate_row_count counts all rows in duplicate groups (keep=False)
         unique_rate = 1.0 - (profile.duplicate_row_count / profile.row_count)
         return max(0.0, min(weight, weight * unique_rate))
+
+    @staticmethod
+    def _score_validity(
+        anomalies: list[DetectedAnomaly],
+        weight: float,
+    ) -> tuple[float, str, bool]:
+        summary = next((a for a in anomalies if a.category == "validity_summary"), None)
+        if summary is None or not (summary.extra or {}).get("validity_active"):
+            return (
+                weight,
+                "20 points réservés — aucun contrôle de domaine SPSS exécuté "
+                "(fichier sans dictionnaire codé, ou CSV/Excel). Score plein.",
+                False,
+            )
+
+        checked = int((summary.extra or {}).get("checked_cells") or 0)
+        invalid = int((summary.extra or {}).get("invalid_cells") or 0)
+        if checked <= 0:
+            return (
+                weight,
+                "20 points — contrôle de domaine activé, aucune cellule codée à évaluer.",
+                True,
+            )
+
+        valid_rate = 1.0 - (invalid / checked)
+        score = max(0.0, min(weight, weight * valid_rate))
+        return (
+            score,
+            (
+                f"20 points selon le taux de valeurs dans le domaine SPSS "
+                f"({invalid} hors domaine / {checked} contrôlée(s))."
+            ),
+            True,
+        )
