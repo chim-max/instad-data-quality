@@ -167,4 +167,54 @@ export async function checkIntegrity(
   return handle(res);
 }
 
+export interface Decision {
+  id: string;
+  analysis_id: string;
+  anomaly_id?: string | null;
+  decision: string;
+  comment?: string | null;
+  decided_by: string;
+  created_at: string;
+}
+
+export async function listDecisions(id: string): Promise<Decision[]> {
+  const res = await fetch(`${API_URL}/analyses/${id}/decisions`, { cache: "no-store" });
+  return handle(res);
+}
+
+export async function createDecision(
+  analysisId: string,
+  body: {
+    anomaly_id: string;
+    decision: "approve" | "ignore" | "reject";
+    comment?: string;
+    corrected_value?: string;
+    decided_by?: string;
+  },
+): Promise<Decision> {
+  const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return handle(res);
+}
+
+export async function applyCorrections(
+  analysisId: string,
+): Promise<{ analysis_id: string; export_path: string; filename: string; message: string }> {
+  const res = await fetch(`${API_URL}/analyses/${analysisId}/corrections/apply`, {
+    method: "POST",
+  });
+  return handle(res);
+}
+
+export function reportUrl(id: string, format: "html" | "json" = "html"): string {
+  return `${API_URL}/analyses/${id}/report?format=${format}`;
+}
+
+export function correctedDownloadUrl(id: string): string {
+  return `${API_URL}/analyses/${id}/corrections/download`;
+}
+
 export { API_URL };

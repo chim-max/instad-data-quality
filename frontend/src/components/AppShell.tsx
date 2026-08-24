@@ -4,6 +4,8 @@ const links = [
   { href: "/", label: "Tableau de bord" },
   { href: "/nouvelle-analyse", label: "Nouvelle analyse" },
   { href: "/historique", label: "Historique" },
+  { href: "/validation", label: "Validation" },
+  { href: "/rapport", label: "Rapport" },
 ];
 
 export function AppShell({
@@ -23,7 +25,7 @@ export function AppShell({
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <p className="text-xs uppercase tracking-[0.18em] text-white/70">INSTAD · République de Djibouti</p>
               <span className="rounded-md bg-[var(--instad-orange)] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">
-                Prototype – Phase 2 (validité)
+                Prototype – Phase 2
               </span>
             </div>
             <h1 className="font-[family-name:var(--font-display)] text-2xl font-semibold leading-tight sm:text-3xl">

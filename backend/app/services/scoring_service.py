@@ -1,8 +1,4 @@
-"""Transparent quality score on 100.
-
-Phase 1: completeness + uniqueness.
-Phase 2 (partial): validity active when SPSS domain checks ran.
-"""
+"""Transparent quality score on 100 — Phase 2 dimensions activate with detectors."""
 
 from __future__ import annotations
 
@@ -26,37 +22,28 @@ class ScoringService:
 
         completeness = self._score_completeness(profile, weights["completeness"])
         uniqueness = self._score_uniqueness(profile, weights["uniqueness"])
-        validity, validity_note, validity_active = self._score_validity(
-            anomalies, weights["validity"]
+        validity, validity_note, validity_active = self._score_validity(anomalies, weights["validity"])
+        coherence, coherence_note, coherence_active = self._score_coherence(
+            anomalies, profile, weights["coherence"]
+        )
+        outliers, outliers_note, outliers_active = self._score_outliers(
+            anomalies, profile, weights["outliers"]
         )
 
-        # Still reserved until dedicated detectors ship
-        coherence = weights["coherence"]
-        outliers = weights["outliers"]
-
         notes = {
-            "completeness": (
-                "30 points selon le taux moyen de cellules non vides "
-                "(1 - taux_manquants)."
-            ),
-            "uniqueness": (
-                "20 points selon la part de lignes non dupliquées "
-                "(doublons exacts)."
-            ),
+            "completeness": "30 points selon le taux de cellules non vides.",
+            "uniqueness": "20 points selon la part de lignes non dupliquées.",
             "validity": validity_note,
-            "coherence": "20 points réservés (règles inter-colonnes) — Phase 2. Score plein pour l'instant.",
-            "outliers": "10 points réservés (IQR / Isolation Forest) — Phase 2. Score plein pour l'instant.",
+            "coherence": coherence_note,
+            "outliers": outliers_note,
+            "validity_status": "active" if validity_active else "reserved",
+            "coherence_status": "active" if coherence_active else "reserved",
+            "outliers_status": "active" if outliers_active else "reserved",
         }
-        if validity_active:
-            notes["validity_status"] = "active"
-        else:
-            notes["validity_status"] = "reserved"
 
         error_anomalies = [a for a in anomalies if a.severity == "error"]
         if error_anomalies:
-            notes["detected_errors"] = (
-                f"{len(error_anomalies)} anomalie(s) de type erreur détectée(s)."
-            )
+            notes["detected_errors"] = f"{len(error_anomalies)} anomalie(s) de type erreur."
 
         total = round(completeness + uniqueness + validity + coherence + outliers, 2)
         return ScoreBreakdown(
@@ -95,27 +82,61 @@ class ScoringService:
         if summary is None or not (summary.extra or {}).get("validity_active"):
             return (
                 weight,
-                "20 points réservés — aucun contrôle de domaine SPSS exécuté "
-                "(fichier sans dictionnaire codé, ou CSV/Excel). Score plein.",
+                "20 points réservés — pas de contrôle de domaine SPSS sur ce fichier.",
                 False,
             )
-
         checked = int((summary.extra or {}).get("checked_cells") or 0)
         invalid = int((summary.extra or {}).get("invalid_cells") or 0)
         if checked <= 0:
-            return (
-                weight,
-                "20 points — contrôle de domaine activé, aucune cellule codée à évaluer.",
-                True,
-            )
+            return weight, "20 points — domaines contrôlés, rien à pénaliser.", True
+        score = max(0.0, min(weight, weight * (1.0 - invalid / checked)))
+        return score, f"20 points — {invalid}/{checked} cellule(s) hors domaine.", True
 
-        valid_rate = 1.0 - (invalid / checked)
-        score = max(0.0, min(weight, weight * valid_rate))
+    @staticmethod
+    def _score_coherence(
+        anomalies: list[DetectedAnomaly],
+        profile: DatasetProfile,
+        weight: float,
+    ) -> tuple[float, str, bool]:
+        _ = profile
+        summary = next((a for a in anomalies if a.category == "coherence_summary"), None)
+        if summary is None:
+            return weight, "20 points réservés — cohérence non exécutée.", False
+        count = int((summary.extra or {}).get("incoherence_count") or 0)
+        penalty = min(weight, count * 4.0)
+        score = max(0.0, weight - penalty)
+        return score, f"20 points — {count} règle(s) de cohérence enfreinte(s).", True
+
+    @staticmethod
+    def _score_outliers(
+        anomalies: list[DetectedAnomaly],
+        profile: DatasetProfile,
+        weight: float,
+    ) -> tuple[float, str, bool]:
+        summary = next((a for a in anomalies if a.category == "outlier_summary"), None)
+        if summary is None:
+            if profile.row_count < 15:
+                return (
+                    weight,
+                    "10 points réservés — échantillon trop petit pour IQR / Isolation Forest.",
+                    False,
+                )
+            return weight, "10 points — atypiques exécutés, aucun signalement.", True
+
+        # Mild penalty for to_verify outliers (don't crush the score)
+        iqr_summaries = [
+            a for a in anomalies if a.category == "outlier_iqr" and a.row_index is None
+        ]
+        if_summaries = [
+            a for a in anomalies if a.category == "outlier_iforest" and a.row_index is None
+        ]
+        flagged_rows = 0
+        for a in iqr_summaries + if_summaries:
+            flagged_rows += int((a.extra or {}).get("invalid_count") or 0)
+        rate = min(1.0, flagged_rows / max(profile.row_count, 1))
+        score = max(0.0, weight * (1.0 - 0.5 * rate))
         return (
             score,
-            (
-                f"20 points selon le taux de valeurs dans le domaine SPSS "
-                f"({invalid} hors domaine / {checked} contrôlée(s))."
-            ),
+            f"10 points — atypiques à vérifier (≈{flagged_rows} signalement(s)).",
             True,
         )

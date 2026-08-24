@@ -21,8 +21,12 @@ from app.schemas.analysis import (
     SpssDictionary,
 )
 from app.services.anomaly_service import AnomalyService
+from app.services.coherence_service import CoherenceService
+from app.services.correction_service import CorrectionService
 from app.services.file_service import FileService
+from app.services.outlier_service import OutlierService
 from app.services.profiling_service import ProfilingService
+from app.services.report_service import ReportService
 from app.services.scoring_service import ScoringService
 from app.services.spss_service import SpssService
 from app.services.validation_service import ValidationService
@@ -36,8 +40,12 @@ class AnalysisService:
         self.profiling = ProfilingService(settings)
         self.anomalies = AnomalyService()
         self.validation = ValidationService()
+        self.coherence = CoherenceService()
+        self.outliers = OutlierService()
         self.scoring = ScoringService(settings)
         self.spss = SpssService()
+        self.corrections = CorrectionService(settings, db)
+        self.reports = ReportService(settings, db)
 
     async def create_from_upload(self, upload: UploadFile, id_column: str | None = "identifiant") -> AnalysisDetail:
         stored = await self.files.save_upload(upload)
@@ -47,10 +55,15 @@ class AnalysisService:
         # Prefer configured id column if present
         if id_column and id_column not in df.columns:
             id_column = None
+        # SPSS surveys often use NUMSEQ
+        if id_column is None and "NUMSEQ" in df.columns:
+            id_column = "NUMSEQ"
 
         profile = self.profiling.profile(df)
         detected = self.anomalies.detect_all(df, id_column=id_column)
         detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
+        detected.extend(self.coherence.detect_all(df))
+        detected.extend(self.outliers.detect_all(df))
         score = self.scoring.compute(profile, detected)
         preview = self.profiling.preview(df)
 

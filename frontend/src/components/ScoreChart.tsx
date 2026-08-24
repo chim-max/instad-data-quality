@@ -12,17 +12,15 @@ import {
 import { ScoreBreakdown } from "@/lib/api";
 
 export function ScoreChart({ score }: { score: ScoreBreakdown }) {
-  const validityActive = score.notes?.validity_status === "active";
+  const v = score.notes?.validity_status === "active";
+  const c = score.notes?.coherence_status === "active";
+  const o = score.notes?.outliers_status === "active";
   const data = [
     { name: "Complétude", value: score.completeness, max: score.weights.completeness },
     { name: "Unicité", value: score.uniqueness, max: score.weights.uniqueness },
-    {
-      name: validityActive ? "Validité" : "Validité*",
-      value: score.validity,
-      max: score.weights.validity,
-    },
-    { name: "Cohérence*", value: score.coherence, max: score.weights.coherence },
-    { name: "Atypiques*", value: score.outliers, max: score.weights.outliers },
+    { name: v ? "Validité" : "Validité*", value: score.validity, max: score.weights.validity },
+    { name: c ? "Cohérence" : "Cohérence*", value: score.coherence, max: score.weights.coherence },
+    { name: o ? "Atypiques" : "Atypiques*", value: score.outliers, max: score.weights.outliers },
   ];
 
   return (
@@ -42,9 +40,7 @@ export function ScoreChart({ score }: { score: ScoreBreakdown }) {
         </BarChart>
       </ResponsiveContainer>
       <p className="mt-2 text-xs text-[var(--instad-muted)]">
-        {validityActive
-          ? "* Cohérence et atypiques encore réservés. Validité active sur dictionnaire SPSS."
-          : "* Validité / cohérence / atypiques réservés tant qu’aucun dictionnaire codé n’est disponible."}
+        * Dimension réservée si le détecteur correspondant n’a pas pu s’exécuter.
       </p>
     </div>
   );

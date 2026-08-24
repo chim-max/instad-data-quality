@@ -1,4 +1,4 @@
-"""Analysis endpoints — Phase 1 + exploratory SPSS dictionary."""
+"""Analysis endpoints — Phase 1 + Phase 2 (validity, coherence, outliers, decisions, report)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from app.schemas.analysis import (
     AnalysisDetail,
     AnalysisSummary,
     AnomalyOut,
+    DecisionCreate,
+    DecisionOut,
     SpssDictionary,
 )
 from app.services.analysis_service import AnalysisService
@@ -79,10 +81,7 @@ def export_dictionary(
         path=path,
         media_type=media,
         filename=path.name,
-        headers={
-            "X-Export-Scope": "dictionary-only",
-            "X-Content-Note": "Dictionary-only export; no individual data rows.",
-        },
+        headers={"X-Export-Scope": "dictionary-only"},
     )
 
 
@@ -116,3 +115,70 @@ def check_integrity(
             else "Attention : l'empreinte du fichier original ne correspond plus."
         ),
     }
+
+
+@router.get("/{analysis_id}/decisions", response_model=list[DecisionOut])
+def list_decisions(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> list[DecisionOut]:
+    items = service.corrections.list_decisions(analysis_id)
+    if items is None:
+        raise HTTPException(status_code=404, detail="Analyse introuvable.")
+    return [DecisionOut.model_validate(d) for d in items]
+
+
+@router.post("/{analysis_id}/decisions", response_model=DecisionOut, status_code=status.HTTP_201_CREATED)
+def create_decision(
+    analysis_id: str,
+    body: DecisionCreate,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> DecisionOut:
+    row = service.corrections.record_decision(
+        analysis_id=analysis_id,
+        anomaly_id=body.anomaly_id,
+        decision=body.decision,
+        comment=body.comment,
+        corrected_value=body.corrected_value,
+        decided_by=body.decided_by,
+    )
+    return DecisionOut.model_validate(row)
+
+
+@router.post("/{analysis_id}/corrections/apply")
+def apply_corrections(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    path = service.corrections.apply_approved(analysis_id)
+    return {
+        "analysis_id": analysis_id,
+        "export_path": str(path),
+        "filename": path.name,
+        "message": "Copie corrigée générée. Le fichier original n'a pas été modifié.",
+    }
+
+
+@router.get("/{analysis_id}/corrections/download")
+def download_corrected(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> FileResponse:
+    path = service.corrections.apply_approved(analysis_id)
+    media = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if path.suffix.lower() == ".xlsx"
+        else "text/csv"
+    )
+    return FileResponse(path=path, media_type=media, filename=path.name)
+
+
+@router.get("/{analysis_id}/report")
+def download_report(
+    analysis_id: str,
+    format: Literal["json", "html"] = Query(default="html", alias="format"),
+    service: AnalysisService = Depends(get_analysis_service),
+) -> FileResponse:
+    path = service.reports.generate(analysis_id, fmt=format)
+    media = "text/html; charset=utf-8" if format == "html" else "application/json"
+    return FileResponse(path=path, media_type=media, filename=path.name)

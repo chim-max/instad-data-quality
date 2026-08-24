@@ -106,6 +106,26 @@ class AnalysisCreateResponse(BaseModel):
     message: str = "Analyse créée. Le fichier original a été conservé sans modification."
 
 
+class DecisionCreate(BaseModel):
+    anomaly_id: str
+    decision: Literal["approve", "ignore", "reject"]
+    comment: str | None = None
+    corrected_value: str | None = None
+    decided_by: str = "agent_humain"
+
+
+class DecisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    analysis_id: str
+    anomaly_id: str | None = None
+    decision: str
+    comment: str | None = None
+    decided_by: str
+    created_at: datetime
+
+
 class HealthResponse(BaseModel):
     status: str
     app: str

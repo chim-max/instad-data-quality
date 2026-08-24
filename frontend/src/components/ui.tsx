@@ -120,6 +120,11 @@ export function categoryLabel(category: string): string {
     duplicate_id: "Identifiants dupliqués",
     invalid_domain: "Hors domaine (codes)",
     validity_summary: "Synthèse validité",
+    incoherence: "Incohérence",
+    coherence_summary: "Synthèse cohérence",
+    outlier_iqr: "Atypique (IQR)",
+    outlier_iforest: "Atypique (Isolation Forest)",
+    outlier_summary: "Synthèse atypiques",
   };
   return map[category] ?? category;
 }

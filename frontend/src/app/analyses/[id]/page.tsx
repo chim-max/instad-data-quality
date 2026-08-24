@@ -8,7 +8,6 @@ import { ScoreChart } from "@/components/ScoreChart";
 import {
   ErrorBlock,
   LoadingBlock,
-  Phase2Badge,
   ScoreBar,
   SectionCard,
   SeverityBadge,
@@ -201,9 +200,8 @@ export default function AnalysisDetailPage() {
               <div>
                 <ScoreBar score={analysis.score.total} />
                 <p className="mt-4 rounded-md border border-[var(--instad-border)] bg-[var(--instad-blue-soft)]/40 px-3 py-3 text-sm text-[var(--instad-slate)]">
-                  {analysis.score.notes?.validity_status === "active"
-                    ? "Score actif : complétude, unicité et validité des codes SPSS. Cohérence et atypiques restent en Phase 2."
-                    : "Score actif : complétude et unicité. La validité s’active automatiquement quand un dictionnaire SPSS codé est présent."}
+                  Phase 2 active : validité (si dictionnaire), cohérence, atypiques (IQR / Isolation
+                  Forest). Les atypiques restent en « à vérifier ».
                 </p>
                 <ul className="mt-3 space-y-1 text-sm text-[var(--instad-slate)]">
                   <li>
@@ -216,11 +214,18 @@ export default function AnalysisDetailPage() {
                   </li>
                   <li>
                     Validité : <strong>{analysis.score.validity}</strong> /{" "}
-                    {analysis.score.weights.validity}
-                    {analysis.score.notes?.validity_status === "active" ? " (active)" : " (réservée)"}
+                    {analysis.score.weights.validity} (
+                    {analysis.score.notes?.validity_status || "—"})
                   </li>
-                  <li className="text-[var(--instad-muted)]">
-                    Cohérence, atypiques : réservés (Phase 2)
+                  <li>
+                    Cohérence : <strong>{analysis.score.coherence}</strong> /{" "}
+                    {analysis.score.weights.coherence} (
+                    {analysis.score.notes?.coherence_status || "—"})
+                  </li>
+                  <li>
+                    Atypiques : <strong>{analysis.score.outliers}</strong> /{" "}
+                    {analysis.score.weights.outliers} (
+                    {analysis.score.notes?.outliers_status || "—"})
                   </li>
                 </ul>
               </div>
@@ -312,7 +317,9 @@ export default function AnalysisDetailPage() {
               <option value="duplicate">Doublons</option>
               <option value="duplicate_id">Identifiants dupliqués</option>
               <option value="invalid_domain">Hors domaine (codes)</option>
-              <option value="validity_summary">Synthèse validité</option>
+              <option value="incoherence">Incohérence</option>
+              <option value="outlier_iqr">Atypique IQR</option>
+              <option value="outlier_iforest">Atypique Isolation Forest</option>
             </select>
           }
         >
@@ -345,31 +352,25 @@ export default function AnalysisDetailPage() {
         </SectionCard>
 
         {/* Phase 2 */}
-        <SectionCard
-          title="Prochaine étape : contrôle intelligent"
-          action={<Phase2Badge />}
-        >
+        <SectionCard title="Contrôle intelligent — Phase 2">
           <p className="mb-3 text-sm text-[var(--instad-slate)]">
-            Déjà amorcé : <strong>validité des codes SPSS</strong>. Encore{" "}
-            <strong>non opérationnel</strong> :
+            Opérationnel : validité des codes, cohérence, IQR, Isolation Forest, validation humaine,
+            copie corrigée, rapport HTML/JSON.
           </p>
-          <ul className="grid gap-2 text-sm text-[var(--instad-slate)] sm:grid-cols-2">
-            <li className="rounded-md border border-dashed border-[var(--instad-border)] px-3 py-2">
-              Règles d’incohérence entre colonnes
-            </li>
-            <li className="rounded-md border border-dashed border-[var(--instad-border)] px-3 py-2">
-              Valeurs atypiques avec IQR
-            </li>
-            <li className="rounded-md border border-dashed border-[var(--instad-border)] px-3 py-2">
-              Détection multivariée avec Isolation Forest
-            </li>
-            <li className="rounded-md border border-dashed border-[var(--instad-border)] px-3 py-2">
-              Validation humaine des corrections
-            </li>
-            <li className="rounded-md border border-dashed border-[var(--instad-border)] px-3 py-2">
-              Copie corrigée et rapport final
-            </li>
-          </ul>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/validation"
+              className="rounded-md bg-[var(--instad-orange)] px-3 py-2 text-sm font-semibold text-white"
+            >
+              Valider les corrections
+            </Link>
+            <Link
+              href="/rapport"
+              className="rounded-md bg-[var(--instad-blue)] px-3 py-2 text-sm font-semibold text-white"
+            >
+              Générer le rapport
+            </Link>
+          </div>
         </SectionCard>
       </div>
     </AppShell>

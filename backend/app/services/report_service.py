@@ -1,8 +1,127 @@
-"""Report generation — Phase 2 stub (JSON/PDF export)."""
+"""Phase 2 report generation — JSON + HTML printable (no microdata dump by default)."""
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models.analysis import Analysis, Anomaly, Decision
+
 
 class ReportService:
-    def generate(self, *args, **kwargs):  # noqa: ANN002, ANN003
-        raise NotImplementedError("Export de rapport prévu en Phase 2.")
+    def __init__(self, settings: Settings, db: Session):
+        self.settings = settings
+        self.db = db
+
+    def generate(self, analysis_id: str, fmt: str = "json") -> Path:
+        analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if not analysis:
+            raise HTTPException(status_code=404, detail="Analyse introuvable.")
+
+        anomalies = (
+            self.db.query(Anomaly)
+            .filter(Anomaly.analysis_id == analysis_id)
+            .order_by(Anomaly.created_at.asc())
+            .all()
+        )
+        decisions = (
+            self.db.query(Decision)
+            .filter(Decision.analysis_id == analysis_id)
+            .order_by(Decision.created_at.asc())
+            .all()
+        )
+
+        # Aggregate only — avoid dumping every cell value into the report
+        by_category: dict[str, int] = {}
+        for a in anomalies:
+            by_category[a.category] = by_category.get(a.category, 0) + 1
+
+        payload = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "app": self.settings.app_name,
+            "version": self.settings.app_version,
+            "analysis": {
+                "id": analysis.id,
+                "original_filename": analysis.original_filename,
+                "sha256": analysis.sha256,
+                "row_count": analysis.row_count,
+                "column_count": analysis.column_count,
+                "quality_score": analysis.quality_score,
+                "created_at": analysis.created_at.isoformat() if analysis.created_at else None,
+            },
+            "score_detail": json.loads(analysis.score_detail_json) if analysis.score_detail_json else None,
+            "anomaly_totals": {
+                "total": len(anomalies),
+                "errors": sum(1 for a in anomalies if a.severity == "error"),
+                "to_verify": sum(1 for a in anomalies if a.severity == "to_verify"),
+                "by_category": by_category,
+            },
+            "decisions": [
+                {
+                    "id": d.id,
+                    "anomaly_id": d.anomaly_id,
+                    "decision": d.decision,
+                    "comment": d.comment,
+                    "decided_by": d.decided_by,
+                    "created_at": d.created_at.isoformat() if d.created_at else None,
+                }
+                for d in decisions
+            ],
+            "notes": [
+                "Rapport d'aide à la décision — prototype INSTAD Data Quality AI.",
+                "Le fichier original n'est jamais modifié.",
+                "Les microdonnées individuelles ne sont pas incluses dans ce rapport.",
+            ],
+        }
+
+        self.settings.exports_dir.mkdir(parents=True, exist_ok=True)
+        if fmt == "html":
+            path = self.settings.exports_dir / f"{analysis_id}__rapport.html"
+            path.write_text(self._to_html(payload), encoding="utf-8")
+            return path
+
+        path = self.settings.exports_dir / f"{analysis_id}__rapport.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _to_html(payload: dict) -> str:
+        a = payload["analysis"]
+        totals = payload["anomaly_totals"]
+        cats = "".join(
+            f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in totals["by_category"].items()
+        )
+        decisions = "".join(
+            f"<tr><td>{d['decision']}</td><td>{d.get('anomaly_id') or ''}</td>"
+            f"<td>{d.get('decided_by') or ''}</td></tr>"
+            for d in payload["decisions"]
+        ) or "<tr><td colspan='3'>Aucune décision enregistrée</td></tr>"
+        return f"""<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"/>
+<title>Rapport — {a['original_filename']}</title>
+<style>
+body{{font-family:Segoe UI,sans-serif;margin:2rem;color:#334155}}
+h1{{color:#072a66}} table{{border-collapse:collapse;width:100%;margin:1rem 0}}
+th,td{{border:1px solid #dbe3f0;padding:.5rem;text-align:left}}
+th{{background:#e8eef8}} .meta{{color:#64748b}}
+@media print{{button{{display:none}}}}
+</style></head><body>
+<button onclick="window.print()">Imprimer / PDF</button>
+<h1>Rapport d’anomalies — INSTAD Data Quality AI</h1>
+<p class="meta">{payload['generated_at']} · v{payload['version']}</p>
+<p><strong>Fichier :</strong> {a['original_filename']}<br/>
+<strong>Score :</strong> {a['quality_score']} / 100<br/>
+<strong>SHA-256 :</strong> <code>{a['sha256']}</code><br/>
+<strong>Dimensions :</strong> {a['row_count']} × {a['column_count']}</p>
+<h2>Anomalies</h2>
+<p>Total {totals['total']} · Erreurs {totals['errors']} · À vérifier {totals['to_verify']}</p>
+<table><thead><tr><th>Catégorie</th><th>Nombre</th></tr></thead><tbody>{cats}</tbody></table>
+<h2>Décisions humaines</h2>
+<table><thead><tr><th>Décision</th><th>Anomalie</th><th>Par</th></tr></thead><tbody>{decisions}</tbody></table>
+<p class="meta">Original non modifié · Pas de microdonnées dans ce rapport.</p>
+</body></html>"""
