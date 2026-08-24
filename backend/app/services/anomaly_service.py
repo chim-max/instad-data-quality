@@ -58,8 +58,8 @@ class AnomalyService:
                     extra={"null_count": len(null_indices), "row_indices": null_indices[:100]},
                 )
             )
-            # Cap detailed row-level anomalies for UI performance
-            for idx in null_indices[:30]:
+            # Cap detailed row-level anomalies for UI + DB performance
+            for idx in null_indices[:8]:
                 results.append(
                     DetectedAnomaly(
                         category="missing",

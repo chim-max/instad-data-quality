@@ -42,7 +42,7 @@ class ProfilingService:
                 )
             )
 
-        memory = int(df.memory_usage(deep=True).sum())
+        memory = int(df.memory_usage(deep=False).sum())
         return DatasetProfile(
             row_count=row_count,
             column_count=int(df.shape[1]),

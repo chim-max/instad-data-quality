@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="INSTAD_DQ_", env_file=".env", extra="ignore")
 
     app_name: str = "INSTAD Data Quality AI"
-    app_version: str = "0.3.0"
+    app_version: str = "0.3.1"
     api_prefix: str = "/api/v1"
     debug: bool = True
 
@@ -36,7 +36,11 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{(DATA_ROOT / 'instad_dq.db').as_posix()}"
 
     # Preview / profiling
-    preview_rows: int = 50
+    preview_rows: int = 30
+
+    # Performance knobs
+    outlier_max_if_rows: int = 4000
+    outlier_n_estimators: int = 40
 
     # Score weights (configurable later)
     weight_completeness: float = 30.0

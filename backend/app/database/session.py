@@ -36,9 +36,11 @@ def _ensure_sqlite_columns() -> None:
     if "analyses" not in inspector.get_table_names():
         return
     existing = {col["name"] for col in inspector.get_columns("analyses")}
-    if "dictionary_json" not in existing:
-        with engine.begin() as conn:
+    with engine.begin() as conn:
+        if "dictionary_json" not in existing:
             conn.execute(text("ALTER TABLE analyses ADD COLUMN dictionary_json TEXT"))
+        if "preview_json" not in existing:
+            conn.execute(text("ALTER TABLE analyses ADD COLUMN preview_json TEXT"))
 
 
 def init_db() -> None:

@@ -44,8 +44,8 @@ export default function AnalysisDetailPage() {
   }, [id]);
 
   useEffect(() => {
-    if (!id) return;
-    getAnomalies(id, { category: category || undefined })
+    if (!id || !category) return;
+    getAnomalies(id, { category })
       .then(setAnomalies)
       .catch(() => undefined);
   }, [id, category]);

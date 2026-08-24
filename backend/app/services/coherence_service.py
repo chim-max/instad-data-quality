@@ -17,7 +17,7 @@ INCOME_RE = re.compile(r"revenu|income|salaire", re.IGNORECASE)
 class CoherenceService:
     """Lightweight business-style rules (no auto-correction)."""
 
-    def __init__(self, max_detail_rows: int = 25):
+    def __init__(self, max_detail_rows: int = 8):
         self.max_detail_rows = max_detail_rows
 
     def detect_all(self, df: pd.DataFrame) -> list[DetectedAnomaly]:

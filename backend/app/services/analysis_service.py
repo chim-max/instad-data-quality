@@ -30,6 +30,7 @@ from app.services.report_service import ReportService
 from app.services.scoring_service import ScoringService
 from app.services.spss_service import SpssService
 from app.services.validation_service import ValidationService
+from app.services.yaml_rules_service import YamlRulesService
 
 
 class AnalysisService:
@@ -41,7 +42,11 @@ class AnalysisService:
         self.anomalies = AnomalyService()
         self.validation = ValidationService()
         self.coherence = CoherenceService()
-        self.outliers = OutlierService()
+        self.yaml_rules = YamlRulesService()
+        self.outliers = OutlierService(
+            max_if_rows=getattr(settings, "outlier_max_if_rows", 4000),
+            n_estimators=getattr(settings, "outlier_n_estimators", 40),
+        )
         self.scoring = ScoringService(settings)
         self.spss = SpssService()
         self.corrections = CorrectionService(settings, db)
@@ -63,9 +68,17 @@ class AnalysisService:
         detected = self.anomalies.detect_all(df, id_column=id_column)
         detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
         detected.extend(self.coherence.detect_all(df))
-        detected.extend(self.outliers.detect_all(df))
+        detected.extend(self.yaml_rules.detect_all(df))
+        # Prefer YAML-guided columns for outliers when configured
+        preferred = self.yaml_rules.preferred_iqr_columns()
+        excluded = self.yaml_rules.excluded_columns()
+        numeric_hint = None
+        if preferred:
+            numeric_hint = [c for c in preferred if c in df.columns and c not in excluded]
+        detected.extend(self.outliers.detect_all(df, columns=numeric_hint, exclude=excluded))
         score = self.scoring.compute(profile, detected)
         preview = self.profiling.preview(df)
+        columns = [str(c) for c in df.columns]
 
         analysis = Analysis(
             id=stored.analysis_id,
@@ -85,6 +98,7 @@ class AnalysisService:
             dictionary_json=(
                 loaded.dictionary.model_dump_json() if loaded.dictionary is not None else None
             ),
+            preview_json=json.dumps(preview, ensure_ascii=False),
         )
         self.db.add(analysis)
 
@@ -108,7 +122,7 @@ class AnalysisService:
         self.db.commit()
         self.db.refresh(analysis)
 
-        return self._to_detail(analysis, profile, score, preview, list(df.columns), anomaly_rows)
+        return self._to_detail(analysis, profile, score, preview, columns, anomaly_rows)
 
     def list_analyses(self) -> list[AnalysisSummary]:
         rows = self.db.query(Analysis).order_by(Analysis.created_at.desc()).all()
@@ -120,17 +134,28 @@ class AnalysisService:
             return None
         profile = DatasetProfile.model_validate_json(row.profile_json) if row.profile_json else None
         score = ScoreBreakdown.model_validate_json(row.score_detail_json) if row.score_detail_json else None
+
+        # Prefer cached preview — avoid reloading large .sav on every page view
         preview: list[dict[str, Any]] = []
         columns: list[str] = []
-        if row.working_path:
+        if row.preview_json:
             try:
-                df = self.files.load_dataframe(Path(row.working_path))
-                preview = self.profiling.preview(df)
-                columns = [str(c) for c in df.columns]
+                preview = json.loads(row.preview_json)
             except Exception:  # noqa: BLE001
                 preview = []
-                columns = [c.name for c in profile.columns] if profile else []
-        return self._to_detail(row, profile, score, preview, columns, row.anomalies)
+        if profile:
+            columns = [c.name for c in profile.columns]
+        elif preview:
+            columns = list(preview[0].keys()) if preview else []
+
+        # Cap anomalies in detail payload for UI speed (full list via /anomalies)
+        anomalies = list(row.anomalies or [])
+        if len(anomalies) > 250:
+            summaries = [a for a in anomalies if a.row_index is None]
+            details = [a for a in anomalies if a.row_index is not None][:200]
+            anomalies = summaries + details
+
+        return self._to_detail(row, profile, score, preview, columns, anomalies)
 
     def get_dictionary(self, analysis_id: str) -> SpssDictionary:
         row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()

@@ -14,7 +14,7 @@ from app.services.anomaly_service import DetectedAnomaly
 class ValidationService:
     """Type/domain validation. Currently activates coded-domain checks when a dictionary exists."""
 
-    def __init__(self, max_detail_rows: int = 30, max_summary_examples: int = 8):
+    def __init__(self, max_detail_rows: int = 8, max_summary_examples: int = 8):
         self.max_detail_rows = max_detail_rows
         self.max_summary_examples = max_summary_examples
 
@@ -51,23 +51,22 @@ class ValidationService:
                 continue
 
             series = df[name]
-            invalid_indices: list[int] = []
-            examples: list[str] = []
-
-            for idx, raw in series.items():
-                if self._is_blank(raw):
-                    continue
-                checked_cells += 1
-                key = self._normalize_code(raw)
-                if key is None or key in allowed:
-                    continue
-                invalid_cells += 1
-                invalid_indices.append(int(idx))
-                if len(examples) < self.max_summary_examples:
-                    examples.append(str(raw))
-
-            if not invalid_indices:
+            non_null_mask = series.notna()
+            if series.dtype == object:
+                non_null_mask = non_null_mask & series.astype(str).str.strip().ne("")
+            checked = int(non_null_mask.sum())
+            if checked == 0:
                 continue
+            checked_cells += checked
+
+            normalized = series.map(self._normalize_code)
+            invalid_mask = non_null_mask & ~normalized.isin(allowed)
+            if not invalid_mask.any():
+                continue
+
+            invalid_indices = df.index[invalid_mask].tolist()
+            invalid_cells += len(invalid_indices)
+            examples = [str(v) for v in series[invalid_mask].head(self.max_summary_examples).tolist()]
 
             pct = (len(invalid_indices) / len(df) * 100) if len(df) else 0.0
             allowed_preview = ", ".join(sorted(allowed)[:12])
@@ -90,9 +89,9 @@ class ValidationService:
                     method="spss_value_labels_domain",
                     extra={
                         "invalid_count": len(invalid_indices),
-                        "allowed_codes": sorted(allowed),
+                        "allowed_codes": sorted(allowed)[:50],
                         "examples": examples,
-                        "row_indices": invalid_indices[:100],
+                        "row_indices": invalid_indices[:50],
                         "checked_with_dictionary": True,
                     },
                 )

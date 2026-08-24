@@ -24,6 +24,7 @@ data/*.db
 *.db
 .env
 frontend/.env.local
+backend/app/rules/instad_rules.yaml
 
 # OS / IDE
 .DS_Store

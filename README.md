@@ -73,9 +73,10 @@ Ouvrir **deux** terminaux PowerShell.
 cd C:\Users\hp\Documents\nstad-data-quality-ai
 .\.venv\Scripts\Activate.ps1
 $env:PYTHONPATH = "$PWD\backend"
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --reload-dir backend\app --host 127.0.0.1 --port 8000
 ```
 
+> Astuce perf : `--reload-dir backend\app` évite de rescanner tout le monorepo (dont `data/`).
 Documentation interactive : http://127.0.0.1:8000/docs
 
 ### Terminal B — Interface

@@ -122,6 +122,7 @@ export function categoryLabel(category: string): string {
     validity_summary: "Synthèse validité",
     incoherence: "Incohérence",
     coherence_summary: "Synthèse cohérence",
+    rules_summary: "Règles manuel INSTAD",
     outlier_iqr: "Atypique (IQR)",
     outlier_iforest: "Atypique (Isolation Forest)",
     outlier_summary: "Synthèse atypiques",

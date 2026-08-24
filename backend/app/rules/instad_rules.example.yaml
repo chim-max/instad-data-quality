@@ -1,0 +1,49 @@
+# Règles métier INSTAD — format prêt pour le manuel de collecte
+
+# Quand le directeur fournit le manuel + nom d'enquête, on remplit ce fichier
+# (ou une copie `instad_rules.yaml`) et le moteur les applique en Phase 2.
+#
+# Ne jamais y coller de microdonnées — uniquement des règles.
+
+enquete:
+  code: "A_RENSEIGNER"          # ex. EDAM, EDS, recensement…
+  titre: "À renseigner"
+  source_manuel: "chemin ou titre du manuel de collecte"
+  version_manuel: ""
+  notes: "Remplir dès réception du manuel INSTAD."
+
+# Domaines autorisés (en plus / à la place des libellés SPSS si besoin)
+domaines:
+  # REGION:
+  #   autorises: [1, 2, 3, 4, 5, 6]
+  #   libelles: {1: "Djibouti", 2: "Ali Sabieh"}
+  #   manquants: [98, 99]
+
+# Bornes numériques
+bornes:
+  # AGE:
+  #   min: 0
+  #   max: 120
+  #   severite: error
+  # TAILLE_MENAGE:
+  #   min: 1
+  #   max: 30
+  #   severite: error
+
+# Cohérence inter-colonnes
+coherence:
+  # - id: etudiant_age_max
+  #   si:
+  #     colonne: STATUT
+  #     dans: [3]          # code "Étudiant" selon le manuel
+  #   alors:
+  #     colonne: AGE
+  #     max: 35
+  #   severite: error
+  #   message: "Statut étudiant incompatible avec un âge > 35 (manuel INSTAD §…)."
+
+# Atypiques : variables à privilégier pour IQR / Isolation Forest
+atypiques:
+  # variables_iqr: [AGE, REVENU, TAILLE_MENAGE]
+  # variables_iforest: [AGE, REVENU, TAILLE_MENAGE, NB_ACTIFS]
+  # exclure: [NUMSEQ, ID_PERSON, GPS_LAT, GPS_LON]
