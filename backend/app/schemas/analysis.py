@@ -112,6 +112,9 @@ class DecisionCreate(BaseModel):
     comment: str | None = None
     corrected_value: str | None = None
     decided_by: str = "agent_humain"
+    # Si True (ou si l'anomalie est déjà un résumé colonne), même décision
+    # pour toutes les anomalies de la même colonne + catégorie.
+    apply_to_column: bool = False
 
 
 class DecisionOut(BaseModel):
@@ -124,6 +127,7 @@ class DecisionOut(BaseModel):
     comment: str | None = None
     decided_by: str
     created_at: datetime
+    cascaded_count: int = 0
 
 
 class HealthResponse(BaseModel):

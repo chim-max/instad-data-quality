@@ -58,6 +58,60 @@ def test_outliers_iqr_and_iforest(client, tmp_path):
     assert analysis["score"]["notes"]["outliers_status"] == "active"
 
 
+def test_column_level_decision_cascades(client, tmp_path, tmp_data_dirs):
+    """One decision on a whole-column missing anomaly covers all related cells."""
+    df = pd.DataFrame(
+        {
+            "identifiant": ["A", "B", "C", "D"],
+            "GPS_LAT": [None, None, None, None],
+            "region": ["Djibouti", "Ali Sabieh", "Tadjourah", "Obock"],
+        }
+    )
+    path = tmp_path / "gps_missing.csv"
+    df.to_csv(path, index=False)
+    with path.open("rb") as handle:
+        created = client.post(
+            "/api/v1/analyses",
+            files={"file": ("gps_missing.csv", handle, "text/csv")},
+        )
+    assert created.status_code == 201, created.text
+    analysis = created.json()["analysis"]
+    analysis_id = analysis["id"]
+
+    column_anomaly = next(
+        a
+        for a in analysis["anomalies"]
+        if a["category"] == "missing"
+        and a["column_name"] == "GPS_LAT"
+        and a["row_index"] is None
+    )
+    related = [
+        a
+        for a in analysis["anomalies"]
+        if a["category"] == "missing" and a["column_name"] == "GPS_LAT"
+    ]
+    assert len(related) >= 2
+
+    decision = client.post(
+        f"/api/v1/analyses/{analysis_id}/decisions",
+        json={
+            "anomaly_id": column_anomaly["id"],
+            "decision": "ignore",
+            "comment": "GPS_LAT retiré lors du protocole d'anonymisation.",
+            "decided_by": "testeur",
+            "apply_to_column": True,
+        },
+    )
+    assert decision.status_code == 201, decision.text
+    body = decision.json()
+    assert body["cascaded_count"] >= 1
+
+    listing = client.get(f"/api/v1/analyses/{analysis_id}/decisions")
+    decided_ids = {d["anomaly_id"] for d in listing.json()}
+    for a in related:
+        assert a["id"] in decided_ids
+
+
 def test_decision_and_corrected_export(client, sample_csv, tmp_data_dirs):
     with sample_csv.open("rb") as handle:
         created = client.post(

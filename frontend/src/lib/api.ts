@@ -175,6 +175,7 @@ export interface Decision {
   comment?: string | null;
   decided_by: string;
   created_at: string;
+  cascaded_count?: number;
 }
 
 export async function listDecisions(id: string): Promise<Decision[]> {
@@ -190,6 +191,7 @@ export async function createDecision(
     comment?: string;
     corrected_value?: string;
     decided_by?: string;
+    apply_to_column?: boolean;
   },
 ): Promise<Decision> {
   const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions`, {

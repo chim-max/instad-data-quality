@@ -28,7 +28,15 @@ class CorrectionService:
         comment: str | None = None,
         corrected_value: str | None = None,
         decided_by: str = "agent_humain",
-    ) -> Decision:
+        apply_to_column: bool = False,
+    ) -> tuple[Decision, int]:
+        """Record a human decision.
+
+        Returns (primary_decision, cascaded_count).
+        When apply_to_column is True, or the anomaly is already column-level
+        (no row_index), the same decision is applied to all related anomalies
+        of the same analysis + category + column that are not yet decided.
+        """
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
         if not analysis:
             raise HTTPException(status_code=404, detail="Analyse introuvable.")
@@ -46,17 +54,59 @@ class CorrectionService:
         if corrected_value is not None and corrected_value != "":
             note = f"{note}\ncorrected_value={corrected_value}".strip()
 
-        row = Decision(
-            analysis_id=analysis_id,
-            anomaly_id=anomaly_id,
-            decision=decision,
-            comment=note or None,
-            decided_by=decided_by,
+        cascade = bool(apply_to_column) or (
+            anomaly.column_name is not None and anomaly.row_index is None
         )
-        self.db.add(row)
+
+        targets = self._targets_for_decision(anomaly, cascade=cascade)
+        primary: Decision | None = None
+        for target in targets:
+            row = Decision(
+                analysis_id=analysis_id,
+                anomaly_id=target.id,
+                decision=decision,
+                comment=note or None,
+                decided_by=decided_by,
+            )
+            self.db.add(row)
+            if primary is None:
+                primary = row
+
         self.db.commit()
-        self.db.refresh(row)
-        return row
+        assert primary is not None
+        self.db.refresh(primary)
+        return primary, max(0, len(targets) - 1)
+
+    def _targets_for_decision(self, anomaly: Anomaly, *, cascade: bool) -> list[Anomaly]:
+        if not cascade or not anomaly.column_name:
+            return [anomaly]
+
+        already = {
+            d.anomaly_id
+            for d in self.db.query(Decision)
+            .filter(Decision.analysis_id == anomaly.analysis_id)
+            .all()
+            if d.anomaly_id
+        }
+
+        siblings = (
+            self.db.query(Anomaly)
+            .filter(
+                Anomaly.analysis_id == anomaly.analysis_id,
+                Anomaly.column_name == anomaly.column_name,
+                Anomaly.category == anomaly.category,
+            )
+            .all()
+        )
+
+        targets: list[Anomaly] = [anomaly]
+        for sibling in siblings:
+            if sibling.id == anomaly.id:
+                continue
+            if sibling.id in already:
+                continue
+            targets.append(sibling)
+        return targets
 
     def list_decisions(self, analysis_id: str) -> list[Decision] | None:
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
@@ -88,17 +138,45 @@ class CorrectionService:
 
         df = self.files.load_dataframe(Path(analysis.working_path)).copy()
         applied = 0
-        for decision in decisions:
+        # Prefer column-level approvals first (fill all nulls once)
+        column_filled: set[str] = set()
+
+        ordered = sorted(
+            decisions,
+            key=lambda d: 0 if self._is_column_level(d.anomaly_id) else 1,
+        )
+
+        for decision in ordered:
             if not decision.anomaly_id:
                 continue
             anomaly = self.db.query(Anomaly).filter(Anomaly.id == decision.anomaly_id).first()
-            if not anomaly or anomaly.row_index is None or not anomaly.column_name:
+            if not anomaly or not anomaly.column_name:
                 continue
             if anomaly.column_name not in df.columns:
                 continue
+
             corrected = self._extract_corrected_value(decision.comment)
+
+            if anomaly.row_index is None:
+                # Whole-column: fill every currently missing cell
+                mask = df[anomaly.column_name].isna()
+                if corrected is None:
+                    # Documented approve without replacement value — nothing to write
+                    column_filled.add(anomaly.column_name)
+                    applied += 1
+                    continue
+                n = int(mask.sum())
+                if n:
+                    df.loc[mask, anomaly.column_name] = corrected
+                    applied += n
+                column_filled.add(anomaly.column_name)
+                continue
+
+            if anomaly.column_name in column_filled:
+                continue
+            if anomaly.row_index is None:
+                continue
             if corrected is None:
-                # approve without value → blank the cell (explicit human choice)
                 df.at[anomaly.row_index, anomaly.column_name] = pd.NA
             else:
                 df.at[anomaly.row_index, anomaly.column_name] = corrected
@@ -109,7 +187,7 @@ class CorrectionService:
                 status_code=400,
                 detail=(
                     "Aucune correction applicable (il faut des anomalies ligne+colonne "
-                    "approuvées, avec corrected_value optionnel)."
+                    "ou colonne entière approuvées, avec corrected_value optionnel)."
                 ),
             )
 
@@ -130,6 +208,12 @@ class CorrectionService:
                 detail="Refus : l'original ne correspond plus à l'empreinte SHA-256.",
             )
         return out
+
+    def _is_column_level(self, anomaly_id: str | None) -> bool:
+        if not anomaly_id:
+            return False
+        anomaly = self.db.query(Anomaly).filter(Anomaly.id == anomaly_id).first()
+        return bool(anomaly and anomaly.column_name and anomaly.row_index is None)
 
     @staticmethod
     def _extract_corrected_value(comment: str | None) -> str | None:

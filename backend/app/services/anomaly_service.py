@@ -51,7 +51,9 @@ class AnomalyService:
                     column_name=str(col),
                     explanation=(
                         f"La colonne « {col} » contient {len(null_indices)} valeur(s) manquante(s) "
-                        f"({len(null_indices) / len(df) * 100:.1f} % des lignes)."
+                        f"({len(null_indices) / len(df) * 100:.1f} % des lignes). "
+                        "Argument : sans ces valeurs, les indicateurs (taux, moyennes) sont biaisés "
+                        "et la décision publique s'appuie sur une base incomplète."
                     ),
                     proposed_action="correct",
                     method="null_count",
@@ -93,7 +95,8 @@ class AnomalyService:
                 severity="error",
                 explanation=(
                     f"{total_dup_rows} ligne(s) font partie de groupes entièrement identiques "
-                    f"(doublons exacts)."
+                    f"(doublons exacts). Argument : un doublon peut compter deux fois le même "
+                    f"enregistrement dans les totaux officiels."
                 ),
                 proposed_action="verify",
                 method="exact_row_duplicate",

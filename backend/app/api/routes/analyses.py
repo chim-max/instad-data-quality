@@ -134,15 +134,18 @@ def create_decision(
     body: DecisionCreate,
     service: AnalysisService = Depends(get_analysis_service),
 ) -> DecisionOut:
-    row = service.corrections.record_decision(
+    row, cascaded = service.corrections.record_decision(
         analysis_id=analysis_id,
         anomaly_id=body.anomaly_id,
         decision=body.decision,
         comment=body.comment,
         corrected_value=body.corrected_value,
         decided_by=body.decided_by,
+        apply_to_column=body.apply_to_column,
     )
-    return DecisionOut.model_validate(row)
+    out = DecisionOut.model_validate(row)
+    out.cascaded_count = cascaded
+    return out
 
 
 @router.post("/{analysis_id}/corrections/apply")

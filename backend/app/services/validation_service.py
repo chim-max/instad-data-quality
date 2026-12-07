@@ -83,7 +83,9 @@ class ValidationService:
                         + (f" ({variable.label})" if variable.label else "")
                         + f" contient {len(invalid_indices)} valeur(s) hors domaine "
                         f"({pct:.1f} % des lignes). "
-                        f"Codes autorisés (extrait) : {allowed_preview}."
+                        f"Codes autorisés (extrait) : {allowed_preview}. "
+                        "Argument : un code sans libellé SPSS invalide les tris par modalité "
+                        "et peut cacher une erreur de saisie ou un code non prévu au questionnaire."
                     ),
                     proposed_action="correct",
                     method="spss_value_labels_domain",
