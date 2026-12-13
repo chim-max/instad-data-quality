@@ -2,7 +2,16 @@
 
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
-import { ErrorBlock, LoadingBlock, SectionCard } from "@/components/ui";
+import { Icon } from "@/components/icons";
+import {
+  ErrorBlock,
+  LoadingBlock,
+  SectionCard,
+  btnPrimary,
+  btnSecondary,
+  fieldLabel,
+  selectClass,
+} from "@/components/ui";
 import { AnalysisSummary, listAnalyses, reportUrl } from "@/lib/api";
 
 export default function RapportPage() {
@@ -36,36 +45,36 @@ export default function RapportPage() {
     >
       {error ? <ErrorBlock message={error} /> : null}
       <SectionCard title="Générer un rapport">
-        <select
-          value={analysisId}
-          onChange={(e) => setAnalysisId(e.target.value)}
-          className="mb-4 w-full max-w-xl rounded-md border border-[var(--instad-border)] px-3 py-2 text-sm"
-        >
-          {analyses.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.original_filename} · {a.quality_score ?? "—"} / 100
-            </option>
-          ))}
-        </select>
+        <div className="max-w-xl">
+          <label htmlFor="report-analysis" className={fieldLabel}>
+            Analyse
+          </label>
+          <select
+            id="report-analysis"
+            value={analysisId}
+            onChange={(e) => setAnalysisId(e.target.value)}
+            className={`${selectClass} w-full`}
+          >
+            {analyses.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.original_filename} · {a.quality_score ?? "—"} / 100
+              </option>
+            ))}
+          </select>
+        </div>
         {analysisId ? (
-          <div className="flex flex-wrap gap-2">
-            <a
-              href={reportUrl(analysisId, "html")}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-md bg-[var(--instad-blue)] px-4 py-2 text-sm font-semibold text-white"
-            >
+          <div className="flex flex-wrap gap-2 border-t border-outline-variant pt-4">
+            <a href={reportUrl(analysisId, "html")} target="_blank" rel="noreferrer" className={btnPrimary}>
+              <Icon name="fileText" className="h-4 w-4" />
               Ouvrir rapport HTML
             </a>
-            <a
-              href={reportUrl(analysisId, "json")}
-              className="rounded-md border border-[var(--instad-border)] bg-white px-4 py-2 text-sm text-[var(--instad-blue)]"
-            >
+            <a href={reportUrl(analysisId, "json")} className={btnSecondary}>
+              <Icon name="download" className="h-4 w-4 text-on-surface-variant" />
               Télécharger JSON
             </a>
           </div>
         ) : (
-          <p className="text-sm text-[var(--instad-muted)]">Aucune analyse disponible.</p>
+          <p className="text-body text-on-surface-variant">Aucune analyse disponible.</p>
         )}
       </SectionCard>
     </AppShell>

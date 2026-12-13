@@ -4,12 +4,25 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
-import { ErrorBlock, LoadingBlock, SectionCard } from "@/components/ui";
+import { Icon } from "@/components/icons";
+import {
+  ErrorBlock,
+  InfoBlock,
+  LoadingBlock,
+  SectionCard,
+  btnCta,
+  btnPrimary,
+  btnSecondary,
+  linkText,
+} from "@/components/ui";
 import {
   SpssDictionary,
   dictionaryExportUrl,
   getDictionary,
 } from "@/lib/api";
+
+const TH = "whitespace-nowrap px-4 py-3 text-label-sm uppercase text-on-surface-variant";
+const TD = "px-4 py-3 text-body-sm text-on-surface";
 
 export default function DictionnairePage() {
   const params = useParams<{ id: string }>();
@@ -28,8 +41,9 @@ export default function DictionnairePage() {
     return (
       <AppShell title="Dictionnaire des variables">
         <ErrorBlock message={error} />
-        <div className="mt-4">
-          <Link href={`/analyses/${id}`} className="text-sm font-semibold text-[var(--instad-blue)]">
+        <div>
+          <Link href={`/analyses/${id}`} className={`${linkText} inline-flex items-center gap-1.5`}>
+            <Icon name="arrowLeft" className="h-4 w-4" />
             Retour à l’analyse
           </Link>
         </div>
@@ -45,39 +59,36 @@ export default function DictionnairePage() {
     );
   }
 
+  const muted = <span className="text-on-surface-variant">—</span>;
+
   return (
     <AppShell
       title="Dictionnaire des variables"
       subtitle={`${dictionary.source_filename} · ${dictionary.row_count} lignes · ${dictionary.column_count} variables · moteur ${dictionary.engine}`}
+      actions={
+        <>
+          <Link href={`/analyses/${id}`} className={btnSecondary}>
+            <Icon name="arrowLeft" className="h-4 w-4" />
+            Retour à l’analyse
+          </Link>
+          <a href={dictionaryExportUrl(id, "csv")} className={btnPrimary}>
+            <Icon name="download" className="h-4 w-4" />
+            Exporter CSV
+          </a>
+          <a href={dictionaryExportUrl(id, "xlsx")} className={btnCta}>
+            <Icon name="fileSpreadsheet" className="h-4 w-4" />
+            Exporter Excel
+          </a>
+        </>
+      }
     >
-      <div className="mb-4 flex flex-wrap gap-2">
-        <Link
-          href={`/analyses/${id}`}
-          className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-2 text-sm text-[var(--instad-blue)]"
-        >
-          Retour à l’analyse
-        </Link>
-        <a
-          href={dictionaryExportUrl(id, "csv")}
-          className="rounded-md bg-[var(--instad-blue)] px-3 py-2 text-sm font-semibold text-white"
-        >
-          Exporter CSV
-        </a>
-        <a
-          href={dictionaryExportUrl(id, "xlsx")}
-          className="rounded-md bg-[var(--instad-orange)] px-3 py-2 text-sm font-semibold text-white"
-        >
-          Exporter Excel
-        </a>
-      </div>
-
-      <div className="mb-5 rounded-md border border-[var(--instad-blue-soft)] bg-[var(--instad-blue-soft)]/50 px-4 py-3 text-sm text-[var(--instad-blue-dark)]">
+      <InfoBlock>
         Export limité au dictionnaire (noms, libellés, types, codes, manquants définis). Les données
         individuelles ne sont pas exportées automatiquement.
-      </div>
+      </InfoBlock>
 
       {dictionary.notes.length > 0 ? (
-        <ul className="mb-5 list-disc space-y-1 pl-5 text-sm text-[var(--instad-muted)]">
+        <ul className="list-disc space-y-1 pl-5 text-body-sm text-on-surface-variant">
           {dictionary.notes.map((note) => (
             <li key={note}>{note}</li>
           ))}
@@ -85,54 +96,40 @@ export default function DictionnairePage() {
       ) : null}
 
       <SectionCard title="Variables SPSS">
-        <div className="overflow-x-auto">
-          <table className="min-w-full text-left text-sm">
-            <thead className="bg-[var(--instad-blue-soft)]">
+        <div className="overflow-x-auto rounded-tile border border-outline-variant">
+          <table className="w-full border-collapse text-left">
+            <thead className="border-b border-outline-variant bg-surface-low">
               <tr>
-                <th className="px-3 py-2 font-semibold text-[var(--instad-blue-dark)]">Variable</th>
-                <th className="px-3 py-2 font-semibold text-[var(--instad-blue-dark)]">Libellé</th>
-                <th className="px-3 py-2 font-semibold text-[var(--instad-blue-dark)]">Type</th>
-                <th className="px-3 py-2 font-semibold text-[var(--instad-blue-dark)]">Format</th>
-                <th className="px-3 py-2 font-semibold text-[var(--instad-blue-dark)]">
-                  Libellés de valeurs
-                </th>
-                <th className="px-3 py-2 font-semibold text-[var(--instad-blue-dark)]">
-                  Manquants définis
-                </th>
+                <th scope="col" className={TH}>Variable</th>
+                <th scope="col" className={TH}>Libellé</th>
+                <th scope="col" className={TH}>Type</th>
+                <th scope="col" className={TH}>Format</th>
+                <th scope="col" className={TH}>Libellés de valeurs</th>
+                <th scope="col" className={TH}>Manquants définis</th>
               </tr>
             </thead>
             <tbody>
               {dictionary.variables.map((variable) => (
-                <tr key={variable.name} className="border-t border-[var(--instad-border)] align-top">
-                  <td className="whitespace-nowrap px-3 py-2 font-medium text-[var(--instad-slate)]">
-                    {variable.name}
-                  </td>
-                  <td className="px-3 py-2 text-[var(--instad-slate)]">
-                    {variable.label || <span className="text-[var(--instad-muted)]">—</span>}
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-2">{variable.type_label}</td>
-                  <td className="whitespace-nowrap px-3 py-2">
-                    {variable.spss_format || <span className="text-[var(--instad-muted)]">—</span>}
-                  </td>
-                  <td className="px-3 py-2">
+                <tr key={variable.name} className="border-t border-outline-variant align-top hover:bg-surface-low">
+                  <td className={`${TD} whitespace-nowrap font-mono text-mono-sm`}>{variable.name}</td>
+                  <td className={TD}>{variable.label || muted}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{variable.type_label}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{variable.spss_format || muted}</td>
+                  <td className={TD}>
                     {Object.keys(variable.value_labels).length === 0 ? (
-                      <span className="text-[var(--instad-muted)]">—</span>
+                      muted
                     ) : (
                       <ul className="space-y-0.5">
                         {Object.entries(variable.value_labels).map(([code, label]) => (
                           <li key={`${variable.name}-${code}`}>
-                            <code className="text-xs">{code}</code> = {label}
+                            <code className="font-mono text-mono-sm text-primary">{code}</code> = {label}
                           </li>
                         ))}
                       </ul>
                     )}
                   </td>
-                  <td className="px-3 py-2">
-                    {variable.missing_values.length === 0 ? (
-                      <span className="text-[var(--instad-muted)]">—</span>
-                    ) : (
-                      variable.missing_values.join(", ")
-                    )}
+                  <td className={TD}>
+                    {variable.missing_values.length === 0 ? muted : variable.missing_values.join(", ")}
                   </td>
                 </tr>
               ))}

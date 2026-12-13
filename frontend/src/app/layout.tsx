@@ -1,21 +1,22 @@
 import type { Metadata } from "next";
-import { Source_Sans_3, Source_Serif_4 } from "next/font/google";
+import { Inter, Source_Code_Pro } from "next/font/google";
 import "./globals.css";
 
-const sourceSans = Source_Sans_3({
-  variable: "--font-source-sans",
+const inter = Inter({
+  variable: "--font-inter",
   subsets: ["latin"],
 });
 
-const sourceSerif = Source_Serif_4({
-  variable: "--font-source-serif",
+const sourceCode = Source_Code_Pro({
+  variable: "--font-source-code",
   subsets: ["latin"],
+  weight: ["500"],
 });
 
 export const metadata: Metadata = {
-  title: "INSTAD Data Quality AI",
+  title: "Data Trust",
   description:
-    "Assistant intelligent d'appurement et de contrôle de la qualité des données — Prototype Phase 1 (local).",
+    "Assistant intelligent d'appurement et de contrôle de la qualité des données — prototype local.",
 };
 
 export default function RootLayout({
@@ -25,7 +26,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="fr">
-      <body className={`${sourceSans.variable} ${sourceSerif.variable} font-[family-name:var(--font-source-sans)] antialiased`}>
+      <body className={`${inter.variable} ${sourceCode.variable} bg-surface font-sans text-on-surface antialiased`}>
         {children}
       </body>
     </html>

@@ -4,12 +4,23 @@ import Link from "next/link";
 import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
+import { Icon } from "@/components/icons";
 import {
+  Badge,
   ErrorBlock,
   LoadingBlock,
   SectionCard,
   SeverityBadge,
+  SuccessBlock,
+  btnCta,
+  btnDanger,
+  btnPrimary,
+  btnSecondary,
   categoryLabel,
+  fieldLabel,
+  inputClass,
+  linkText,
+  selectClass,
 } from "@/components/ui";
 import {
   AnalysisSummary,
@@ -252,23 +263,22 @@ function ValidationPageInner() {
     );
   }
 
+  const chipBase = "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-label-sm transition-colors";
+  const chipOff = "border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container";
+
   return (
     <AppShell
       title="Validation des corrections"
       subtitle="Décisions humaines uniquement — aucune correction automatique. L’original reste intact."
     >
       {error ? <ErrorBlock message={error} /> : null}
-      {message ? (
-        <div className="mb-4 rounded-md border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900">
-          {message}
-        </div>
-      ) : null}
+      {message ? <SuccessBlock message={message} /> : null}
 
       <SectionCard title="1. Choisir une analyse">
         <select
           value={analysisId}
           onChange={(e) => setAnalysisId(e.target.value)}
-          className="w-full max-w-xl rounded-md border border-[var(--instad-border)] px-3 py-2 text-sm"
+          className={`${selectClass} w-full max-w-xl`}
         >
           {analyses.map((a) => (
             <option key={a.id} value={a.id}>
@@ -277,288 +287,253 @@ function ValidationPageInner() {
           ))}
         </select>
         {selectedAnalysis ? (
-          <p className="mt-3 break-all font-mono text-xs text-[var(--instad-muted)]">
-            Empreinte SHA-256 (fichier original) : {selectedAnalysis.sha256}
-          </p>
+          <div className="flex min-w-0 flex-col gap-1 rounded-tile border border-outline-variant bg-surface-low p-4">
+            <span className="text-label-sm uppercase text-on-surface-variant">
+              Empreinte SHA-256 (fichier original)
+            </span>
+            <code className="break-all font-mono text-mono-sm text-on-surface">{selectedAnalysis.sha256}</code>
+          </div>
         ) : null}
         {analysisId ? (
-          <p className="mt-2 text-sm">
-            <Link className="font-semibold text-[var(--instad-blue)]" href={`/analyses/${analysisId}`}>
+          <div className="flex flex-wrap gap-4">
+            <Link className={`${linkText} inline-flex items-center gap-1.5`} href={`/analyses/${analysisId}`}>
               Voir les résultats
+              <Icon name="arrowRight" className="h-4 w-4" />
             </Link>
-            {" · "}
-            <Link className="font-semibold text-[var(--instad-blue)]" href="/rapport">
+            <Link className={`${linkText} inline-flex items-center gap-1.5`} href="/rapport">
               Rapport
+              <Icon name="arrowRight" className="h-4 w-4" />
             </Link>
+          </div>
+        ) : null}
+      </SectionCard>
+
+      <SectionCard title="2. Anomalies à traiter">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter("pending");
+              setSelected("");
+            }}
+            className={`${chipBase} ${statusFilter === "pending" ? "bg-cta text-on-cta" : chipOff}`}
+          >
+            Pas encore validé ({pendingCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter("decided");
+              setSelected("");
+            }}
+            className={`${chipBase} ${statusFilter === "decided" ? "bg-primary text-on-primary" : chipOff}`}
+          >
+            Déjà validé ({decidedCount})
+          </button>
+          <select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setSelected("");
+            }}
+            className={`${selectClass} sm:ml-auto`}
+          >
+            {CATEGORY_OPTIONS.map((opt) => (
+              <option key={opt.value || "all"} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex max-h-[32rem] flex-col gap-3 overflow-y-auto pr-1">
+          {filtered.map((a) => {
+            const decision = decisionByAnomaly.get(a.id);
+            const isOpen = selected === a.id;
+            const brief = explainAnomaly(a);
+            return (
+              <div
+                key={a.id}
+                className={`rounded-tile border transition-colors ${
+                  isOpen ? "border-cta/50 bg-cta-soft" : "border-outline-variant bg-surface-lowest hover:bg-surface-low"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => selectAnomaly(a.id)}
+                  aria-expanded={isOpen}
+                  className="flex w-full gap-3 px-4 py-3 text-left"
+                >
+                  <span className="mt-1 text-on-surface-variant">
+                    <Icon name={isOpen ? "chevronDown" : "chevronRight"} className="h-4 w-4" />
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <Badge tone="info">{categoryLabel(a.category)}</Badge>
+                      <SeverityBadge severity={a.severity} />
+                      {decision ? (
+                        <Badge tone="success">{decisionLabel(decision.decision)}</Badge>
+                      ) : (
+                        <Badge tone="neutral">à décider</Badge>
+                      )}
+                      {a.row_index == null ? (
+                        <Badge tone="warning">colonne entière</Badge>
+                      ) : (
+                        <span className="font-mono text-mono-sm text-on-surface-variant">
+                          ligne {(a.row_index ?? 0) + 1}
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-body text-on-surface">{a.explanation}</span>
+                    {decision ? (
+                      <span className="text-body-sm text-on-surface-variant">
+                        Validé le {formatDate(decision.created_at)}
+                        {humanComment(decision.comment)
+                          ? ` · ${humanComment(decision.comment).slice(0, 80)}${
+                              humanComment(decision.comment).length > 80 ? "…" : ""
+                            }`
+                          : ""}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+
+                {isOpen ? (
+                  <div className="flex flex-col gap-4 border-t border-outline-variant px-4 py-4">
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <div className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-lowest p-3">
+                        <span className="text-label-sm uppercase text-primary">Pourquoi c’est un problème</span>
+                        <span className="text-body-sm text-on-surface-variant">{brief.pourquoi}</span>
+                      </div>
+                      <div className="flex flex-col gap-1 rounded-tile border border-cta/40 bg-surface-lowest p-3">
+                        <span className="text-label-sm uppercase text-on-cta-soft">Action recommandée</span>
+                        <span className="text-body-sm text-on-surface-variant">{brief.action}</span>
+                      </div>
+                    </div>
+
+                    {statusFilter === "decided" && decision ? (
+                      <dl className="grid grid-cols-1 gap-3 rounded-tile border border-outline-variant bg-surface-lowest p-4 text-body sm:grid-cols-2">
+                        <div>
+                          <dt className="text-label-sm uppercase text-on-surface-variant">Décision</dt>
+                          <dd className="text-on-surface">{decisionLabel(decision.decision)}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-label-sm uppercase text-on-surface-variant">Date</dt>
+                          <dd className="text-on-surface">{formatDate(decision.created_at)}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-label-sm uppercase text-on-surface-variant">Par</dt>
+                          <dd className="text-on-surface">{decision.decided_by}</dd>
+                        </div>
+                        {correctedFromComment(decision.comment) ? (
+                          <div>
+                            <dt className="text-label-sm uppercase text-on-surface-variant">Valeur corrigée</dt>
+                            <dd className="text-on-surface">{correctedFromComment(decision.comment)}</dd>
+                          </div>
+                        ) : null}
+                        {humanComment(decision.comment) ? (
+                          <div className="sm:col-span-2">
+                            <dt className="text-label-sm uppercase text-on-surface-variant">Justification</dt>
+                            <dd className="text-on-surface">{humanComment(decision.comment)}</dd>
+                          </div>
+                        ) : null}
+                        <div className="sm:col-span-2">
+                          <dt className="text-label-sm uppercase text-on-surface-variant">
+                            Empreinte SHA-256 (original)
+                          </dt>
+                          <dd className="break-all font-mono text-mono-sm text-on-surface">
+                            {selectedAnalysis?.sha256 ?? "—"}
+                          </dd>
+                        </div>
+                      </dl>
+                    ) : null}
+
+                    {statusFilter === "pending" && !decision ? (
+                      <div className="flex flex-col gap-4">
+                        <div>
+                          <label className={fieldLabel}>Justification de la validation (obligatoire)</label>
+                          <textarea
+                            value={justification}
+                            onChange={(e) => setJustification(e.target.value)}
+                            rows={3}
+                            placeholder='Ex. : « GPS_LON et GPS_LAT ont été retirés lors de la soumission du protocole d’anonymisation, donc valider / ignorer. »'
+                            className={inputClass}
+                          />
+                        </div>
+                        <div className="max-w-xl">
+                          <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
+                          <input
+                            value={correctedValue}
+                            onChange={(e) => setCorrectedValue(e.target.value)}
+                            className={inputClass}
+                            placeholder="ex. Djibouti — ou laisser vide puis Ignorer (GPS anonymisé)"
+                          />
+                          <p className="mt-1 text-body-sm text-on-surface-variant">
+                            Appliquée à toutes les cellules manquantes de la colonne si l’option ci-dessous est
+                            cochée.
+                          </p>
+                        </div>
+                        <label className="flex items-start gap-2 text-body text-on-surface">
+                          <input
+                            type="checkbox"
+                            className="mt-1 accent-[#0b2e6b]"
+                            checked={applyToColumn}
+                            onChange={(e) => setApplyToColumn(e.target.checked)}
+                          />
+                          <span>
+                            <strong>Corriger / valider toute la colonne</strong>{" "}
+                            {selectedAnomaly?.column_name ? `« ${selectedAnomaly.column_name} »` : ""} en une
+                            seule fois (ex. GPS_LAT / GPS_LON manquants partout après anonymisation).
+                          </span>
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" disabled={saving} onClick={() => onDecide("approve")} className={btnPrimary}>
+                            Approuver
+                          </button>
+                          <button type="button" disabled={saving} onClick={() => onDecide("reject")} className={btnDanger}>
+                            Rejeter
+                          </button>
+                          <button type="button" disabled={saving} onClick={() => onDecide("ignore")} className={btnSecondary}>
+                            Ignorer
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+          {filtered.length === 0 ? (
+            <p className="rounded-tile border border-dashed border-outline-variant px-4 py-8 text-center text-body text-on-surface-variant">
+              Aucune anomalie pour ces filtres
+              {statusFilter === "pending" ? " (tout est déjà validé)." : "."}
+            </p>
+          ) : null}
+        </div>
+
+        {selectedAnomaly && statusFilter === "pending" && !selectedDecision ? (
+          <p className="text-body-sm text-on-surface-variant">
+            Anomalie sélectionnée : {selectedAnomaly.column_name} · ligne {(selectedAnomaly.row_index ?? 0) + 1}
           </p>
         ) : null}
       </SectionCard>
 
-      <div className="mt-5">
-        <SectionCard title="2. Anomalies à traiter">
-          <div className="mb-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter("pending");
-                setSelected("");
-              }}
-              className={`rounded-md px-3 py-2 text-sm font-semibold ${
-                statusFilter === "pending"
-                  ? "bg-[var(--instad-orange)] text-white"
-                  : "border border-[var(--instad-border)] bg-white text-[var(--instad-slate)]"
-              }`}
-            >
-              Pas encore validé ({pendingCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter("decided");
-                setSelected("");
-              }}
-              className={`rounded-md px-3 py-2 text-sm font-semibold ${
-                statusFilter === "decided"
-                  ? "bg-[var(--instad-blue)] text-white"
-                  : "border border-[var(--instad-border)] bg-white text-[var(--instad-slate)]"
-              }`}
-            >
-              Déjà validé ({decidedCount})
-            </button>
-            <select
-              value={categoryFilter}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                setSelected("");
-              }}
-              className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-2 text-sm"
-            >
-              {CATEGORY_OPTIONS.map((opt) => (
-                <option key={opt.value || "all"} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="max-h-[28rem] space-y-2 overflow-y-auto">
-            {filtered.map((a) => {
-              const decision = decisionByAnomaly.get(a.id);
-              const isOpen = selected === a.id;
-              const brief = explainAnomaly(a);
-              return (
-                <div
-                  key={a.id}
-                  className={`rounded-md border ${
-                    isOpen
-                      ? "border-[var(--instad-orange)] bg-[var(--instad-orange-soft)]"
-                      : "border-[var(--instad-border)] bg-white"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => selectAnomaly(a.id)}
-                    className="flex w-full gap-3 px-3 py-2 text-left text-sm"
-                  >
-                    <span className="mt-0.5 text-[var(--instad-muted)]">{isOpen ? "▾" : "▸"}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="mr-2 inline-flex flex-wrap gap-2">
-                        <span className="font-semibold text-[var(--instad-blue)]">
-                          {categoryLabel(a.category)}
-                        </span>
-                        <SeverityBadge severity={a.severity} />
-                        {decision ? (
-                          <span className="rounded bg-teal-100 px-1.5 py-0.5 text-xs font-medium text-teal-800">
-                            {decisionLabel(decision.decision)}
-                          </span>
-                        ) : (
-                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-800">
-                            à décider
-                          </span>
-                        )}
-                        {a.row_index == null ? (
-                          <span className="rounded bg-[var(--instad-blue-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--instad-blue)]">
-                            colonne entière
-                          </span>
-                        ) : (
-                          <span className="text-xs text-[var(--instad-muted)]">
-                            ligne {(a.row_index ?? 0) + 1}
-                          </span>
-                        )}
-                      </span>
-                      <span className="mt-1 block text-[var(--instad-slate)]">{a.explanation}</span>
-                      {decision ? (
-                        <span className="mt-1 block text-xs text-[var(--instad-muted)]">
-                          Validé le {formatDate(decision.created_at)}
-                          {humanComment(decision.comment)
-                            ? ` · ${humanComment(decision.comment).slice(0, 80)}${
-                                humanComment(decision.comment).length > 80 ? "…" : ""
-                              }`
-                            : ""}
-                        </span>
-                      ) : null}
-                    </span>
-                  </button>
-
-                  {isOpen ? (
-                    <div className="border-t border-[var(--instad-border)] px-3 py-3">
-                      <p className="text-xs text-[var(--instad-muted)]">
-                        <strong className="text-[var(--instad-blue)]">Pourquoi :</strong> {brief.pourquoi}
-                      </p>
-                      <p className="mt-1 text-xs text-[var(--instad-muted)]">
-                        <strong className="text-[var(--instad-orange)]">Action :</strong> {brief.action}
-                      </p>
-
-                      {statusFilter === "decided" && decision ? (
-                        <div className="mt-3 space-y-2 rounded-md bg-white/90 p-3 text-sm ring-1 ring-[var(--instad-border)]">
-                          <p>
-                            <span className="font-semibold text-[var(--instad-blue)]">Décision :</span>{" "}
-                            {decisionLabel(decision.decision)}
-                          </p>
-                          <p>
-                            <span className="font-semibold text-[var(--instad-blue)]">Date :</span>{" "}
-                            {formatDate(decision.created_at)}
-                          </p>
-                          <p>
-                            <span className="font-semibold text-[var(--instad-blue)]">Par :</span>{" "}
-                            {decision.decided_by}
-                          </p>
-                          <p className="break-all font-mono text-xs">
-                            <span className="font-sans font-semibold text-[var(--instad-blue)]">
-                              Empreinte SHA-256 (original) :
-                            </span>{" "}
-                            {selectedAnalysis?.sha256 ?? "—"}
-                          </p>
-                          {humanComment(decision.comment) ? (
-                            <p>
-                              <span className="font-semibold text-[var(--instad-blue)]">
-                                Justification :
-                              </span>{" "}
-                              {humanComment(decision.comment)}
-                            </p>
-                          ) : null}
-                          {correctedFromComment(decision.comment) ? (
-                            <p>
-                              <span className="font-semibold text-[var(--instad-blue)]">
-                                Valeur corrigée :
-                              </span>{" "}
-                              {correctedFromComment(decision.comment)}
-                            </p>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      {statusFilter === "pending" && !decision ? (
-                        <div className="mt-3 space-y-3">
-                          <div>
-                            <label className="mb-1 block text-xs font-medium text-[var(--instad-muted)]">
-                              Justification de la validation (obligatoire)
-                            </label>
-                            <textarea
-                              value={justification}
-                              onChange={(e) => setJustification(e.target.value)}
-                              rows={3}
-                              placeholder='Ex. : « GPS_LON et GPS_LAT ont été retirés lors de la soumission du protocole d’anonymisation, donc valider / ignorer. »'
-                              className="w-full rounded-md border border-[var(--instad-border)] px-3 py-2 text-sm"
-                            />
-                          </div>
-                          <div>
-                            <label className="mb-1 block text-xs text-[var(--instad-muted)]">
-                              Valeur corrigée (optionnel, si Approuver — appliquée à toutes les
-                              cellules manquantes de la colonne si coché ci-dessous)
-                            </label>
-                            <input
-                              value={correctedValue}
-                              onChange={(e) => setCorrectedValue(e.target.value)}
-                              className="w-full max-w-md rounded-md border border-[var(--instad-border)] px-3 py-2 text-sm"
-                              placeholder="ex. Djibouti — ou laisser vide puis Ignorer (GPS anonymisé)"
-                            />
-                          </div>
-                          <label className="flex items-start gap-2 text-sm text-[var(--instad-slate)]">
-                            <input
-                              type="checkbox"
-                              className="mt-1"
-                              checked={applyToColumn}
-                              onChange={(e) => setApplyToColumn(e.target.checked)}
-                            />
-                            <span>
-                              <strong>Corriger / valider toute la colonne</strong>{" "}
-                              {selectedAnomaly?.column_name
-                                ? `« ${selectedAnomaly.column_name} »`
-                                : ""}{" "}
-                              en une seule fois (ex. GPS_LAT / GPS_LON manquants partout après
-                              anonymisation).
-                            </span>
-                          </label>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => onDecide("approve")}
-                              className="rounded-md bg-[var(--instad-blue)] px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
-                            >
-                              Approuver
-                            </button>
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => onDecide("reject")}
-                              className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 disabled:opacity-60"
-                            >
-                              Rejeter
-                            </button>
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => onDecide("ignore")}
-                              className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-2 text-sm disabled:opacity-60"
-                            >
-                              Ignorer
-                            </button>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-            {filtered.length === 0 ? (
-              <p className="text-sm text-[var(--instad-muted)]">
-                Aucune anomalie pour ces filtres
-                {statusFilter === "pending" ? " (tout est déjà validé)." : "."}
-              </p>
-            ) : null}
-          </div>
-
-          {selectedAnomaly && statusFilter === "pending" && !selectedDecision ? (
-            <p className="mt-3 text-xs text-[var(--instad-muted)]">
-              Anomalie sélectionnée : {selectedAnomaly.column_name} · ligne{" "}
-              {(selectedAnomaly.row_index ?? 0) + 1}
-            </p>
-          ) : null}
-        </SectionCard>
-      </div>
-
-      <div className="mt-5">
-        <SectionCard title="3. Générer la copie corrigée">
-          <p className="mb-3 text-sm text-[var(--instad-slate)]">
-            Applique uniquement les décisions <strong>Approuver</strong> sur une copie dans{" "}
-            <code>data/exports/</code>. L’original n’est jamais modifié.
+      <SectionCard title="3. Générer la copie corrigée">
+        <p className="text-body text-on-surface-variant">
+          Applique uniquement les décisions <strong className="text-on-surface">Approuver</strong> sur une copie
+          dans <code className="font-mono text-mono-sm">data/exports/</code>. L’original n’est jamais modifié.
+        </p>
+        <form onSubmit={onApply} className="flex flex-wrap items-center justify-between gap-4">
+          <p className="text-body-sm tabular-nums text-on-surface-variant">
+            Décisions enregistrées : <strong className="text-on-surface">{decisions.length}</strong>
           </p>
-          <form onSubmit={onApply}>
-            <button
-              type="submit"
-              className="rounded-md bg-[var(--instad-orange)] px-4 py-2 text-sm font-semibold text-white"
-            >
-              Appliquer les approvals → export
-            </button>
-          </form>
-          <p className="mt-3 text-xs text-[var(--instad-muted)]">
-            Décisions enregistrées : {decisions.length}
-          </p>
-        </SectionCard>
-      </div>
+          <button type="submit" className={btnCta}>
+            <Icon name="download" className="h-4 w-4" />
+            Appliquer les approvals → export
+          </button>
+        </form>
+      </SectionCard>
     </AppShell>
   );
 }

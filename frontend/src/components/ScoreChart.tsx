@@ -27,7 +27,7 @@ export function ScoreChart({ score }: { score: ScoreBreakdown }) {
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 8 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#dbe3f0" />
+          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
           <XAxis dataKey="name" tick={{ fontSize: 12 }} />
           <YAxis domain={[0, 30]} tick={{ fontSize: 12 }} />
           <Tooltip
@@ -36,10 +36,10 @@ export function ScoreChart({ score }: { score: ScoreBreakdown }) {
               return [`${value ?? 0} / ${max}`, "Points"];
             }}
           />
-          <Bar dataKey="value" fill="#0b3d91" radius={[4, 4, 0, 0]} />
+          <Bar dataKey="value" fill="#0b2e6b" radius={[4, 4, 0, 0]} />
         </BarChart>
       </ResponsiveContainer>
-      <p className="mt-2 text-xs text-[var(--instad-muted)]">
+      <p className="mt-2 text-body-sm text-on-surface-variant">
         * Dimension réservée si le détecteur correspondant n’a pas pu s’exécuter.
       </p>
     </div>

@@ -1,20 +1,25 @@
 @import "tailwindcss";
 
+/*
+ * Charte « Data Trust » (maquettes Stitch) : bleu institutionnel, orange pour les actions
+ * principales, surfaces claires. Les anciennes variables --instad-* sont conservées et
+ * pointent vers la nouvelle palette pour rester compatibles.
+ */
 :root {
-  --instad-blue: #0b3d91;
-  --instad-blue-dark: #072a66;
-  --instad-blue-soft: #e8eef8;
-  --instad-orange: #e87722;
-  --instad-orange-soft: #fff1e6;
+  --instad-blue: #0b2e6b;
+  --instad-blue-dark: #0b2e6b;
+  --instad-blue-soft: #eef3ff;
+  --instad-orange: #f07f1a;
+  --instad-orange-soft: #fff4eb;
   --instad-white: #ffffff;
-  --instad-slate: #334155;
-  --instad-muted: #64748b;
-  --instad-border: #dbe3f0;
-  --instad-ok: #0f766e;
-  --instad-error: #b91c1c;
+  --instad-slate: #111827;
+  --instad-muted: #4b5563;
+  --instad-border: #e2e8f0;
+  --instad-ok: #15803d;
+  --instad-error: #ba1a1a;
   --instad-verify: #b45309;
   --background: #f5f7fb;
-  --foreground: #0f172a;
+  --foreground: #111827;
 }
 
 @theme inline {
@@ -22,14 +27,87 @@
   --color-foreground: var(--foreground);
   --color-instad-blue: var(--instad-blue);
   --color-instad-orange: var(--instad-orange);
-  --font-sans: var(--font-source-sans);
-  --font-display: var(--font-source-serif);
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-source-code), ui-monospace, monospace;
+}
+
+@theme {
+  /* Couleurs */
+  --color-primary: #0b2e6b;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #eef3ff;
+  --color-cta: #f07f1a;
+  --color-on-cta: #181c1f;
+  --color-cta-soft: #fff4eb;
+  --color-on-cta-soft: #9a4800;
+  --color-success: #15803d;
+  --color-success-container: #dcfce7;
+  --color-on-success-container: #14532d;
+  --color-warning: #b45309;
+  --color-warning-container: #fef3c7;
+  --color-on-warning-container: #78350f;
+  --color-info: #1d4ed8;
+  --color-info-container: #dbeafe;
+  --color-on-info-container: #1e3a8a;
+  --color-danger: #ba1a1a;
+  --color-danger-container: #fee2e2;
+  --color-on-danger-container: #93000a;
+  --color-surface: #f5f7fb;
+  --color-surface-lowest: #ffffff;
+  --color-surface-low: #f8fafc;
+  --color-surface-container: #f1f4f9;
+  --color-surface-high: #e6ebf3;
+  --color-on-surface: #111827;
+  --color-on-surface-variant: #4b5563;
+  --color-outline: #6b7280;
+  --color-outline-variant: #e2e8f0;
+
+  /* Rayons */
+  --radius-btn: 8px;
+  --radius-card: 16px;
+  --radius-tile: 12px;
+
+  /* Typographie */
+  --text-display: 36px;
+  --text-display--line-height: 44px;
+  --text-display--letter-spacing: -0.75px;
+  --text-display--font-weight: 700;
+  --text-display-sm: 28px;
+  --text-display-sm--line-height: 36px;
+  --text-display-sm--letter-spacing: -0.5px;
+  --text-display-sm--font-weight: 700;
+  --text-headline: 20px;
+  --text-headline--line-height: 28px;
+  --text-headline--letter-spacing: -0.25px;
+  --text-headline--font-weight: 600;
+  --text-title: 16px;
+  --text-title--line-height: 24px;
+  --text-title--letter-spacing: -0.1px;
+  --text-title--font-weight: 600;
+  --text-body: 14px;
+  --text-body--line-height: 22px;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 20px;
+  --text-label: 14px;
+  --text-label--line-height: 20px;
+  --text-label--font-weight: 600;
+  --text-label-sm: 11px;
+  --text-label-sm--line-height: 16px;
+  --text-label-sm--letter-spacing: 0.6px;
+  --text-label-sm--font-weight: 600;
+  --text-mono-sm: 12px;
+  --text-mono-sm--line-height: 18px;
+  --text-mono-sm--font-weight: 500;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  background:
-    radial-gradient(circle at top right, rgba(232, 119, 34, 0.08), transparent 28%),
-    linear-gradient(180deg, #f8fafc 0%, #eef3fa 100%);
+  background: var(--background);
   color: var(--foreground);
   min-height: 100vh;
 }
