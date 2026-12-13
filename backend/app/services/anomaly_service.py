@@ -86,7 +86,10 @@ class AnomalyService:
             return results
 
         dup_df = df[dup_mask]
-        groups = dup_df.groupby(list(df.columns), dropna=False).indices
+        # `.indices` donne des positions DANS dup_df : on les reconvertit en vrais numéros de
+        # ligne du fichier (sinon « ligne 1 » au lieu de « ligne 2 », etc.).
+        positional = dup_df.groupby(list(df.columns), dropna=False).indices
+        groups = {key: dup_df.index[pos].to_numpy() for key, pos in positional.items()}
         total_dup_rows = int(dup_mask.sum())
 
         results.append(

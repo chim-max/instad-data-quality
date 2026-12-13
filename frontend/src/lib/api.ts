@@ -144,6 +144,27 @@ export async function getAnomalies(
   return handle(res);
 }
 
+export interface DatasetRow {
+  row_index: number;
+  values: Record<string, unknown>;
+}
+
+export interface DatasetRowsOut {
+  total_rows: number;
+  requested: number;
+  returned: number;
+  limit: number;
+  columns: string[];
+  rows: DatasetRow[];
+}
+
+/** Lignes précises de la copie de travail (lecture seule, 200 maximum). */
+export async function getRows(id: string, indices: number[], limit = 200): Promise<DatasetRowsOut> {
+  const query = new URLSearchParams({ indices: indices.join(","), limit: String(limit) });
+  const res = await fetch(`${API_URL}/analyses/${id}/rows?${query.toString()}`, { cache: "no-store" });
+  return handle(res);
+}
+
 export async function createAnalysis(file: File, idColumn = "identifiant"): Promise<AnalysisCreateResponse> {
   const form = new FormData();
   form.append("file", file);

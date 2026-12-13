@@ -101,6 +101,22 @@ class AnalysisDetail(AnalysisSummary):
     source_format: str | None = None
 
 
+class DatasetRow(BaseModel):
+    row_index: int
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class DatasetRowsOut(BaseModel):
+    """Lignes précises de la copie de travail (lecture seule), pour la mise en évidence."""
+
+    total_rows: int
+    requested: int
+    returned: int
+    limit: int
+    columns: list[str] = Field(default_factory=list)
+    rows: list[DatasetRow] = Field(default_factory=list)
+
+
 class AnalysisCreateResponse(BaseModel):
     analysis: AnalysisDetail
     message: str = "Analyse créée. Le fichier original a été conservé sans modification."

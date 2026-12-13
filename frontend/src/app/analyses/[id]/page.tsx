@@ -2,17 +2,31 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
-import { ScoreChart } from "@/components/ScoreChart";
+import { DatasetPreview } from "@/components/DatasetPreview";
+import { Icon } from "@/components/icons";
 import {
+  Badge,
+  DimensionBar,
   ErrorBlock,
+  InfoBlock,
   LoadingBlock,
-  ScoreBar,
+  ScoreGauge,
   SectionCard,
   SeverityBadge,
+  SuccessBlock,
+  btnCta,
+  btnDanger,
+  btnPrimary,
+  btnSecondary,
+  cardClass,
   categoryLabel,
+  fieldLabel,
   formatBytes,
+  inputClass,
+  scoreTone,
+  selectClass,
 } from "@/components/ui";
 import {
   AnalysisDetail,
@@ -25,6 +39,22 @@ import {
   listDecisions,
 } from "@/lib/api";
 import { actionLabel, explainAnomaly } from "@/lib/anomalyExplain";
+
+const SECTIONS = [
+  { id: "section-a", letter: "A", label: "Identité du fichier" },
+  { id: "section-b", letter: "B", label: "Intégrité" },
+  { id: "section-c", letter: "C", label: "Score de qualité" },
+  { id: "section-d", letter: "D", label: "Synthèse des contrôles" },
+  { id: "section-e", letter: "E", label: "Aperçu du dataset" },
+  { id: "section-f", letter: "F", label: "Anomalies" },
+];
+
+type SeverityFilter = "all" | "error" | "to_verify";
+
+function statusNote(status?: string): string | undefined {
+  if (!status) return undefined;
+  return status === "active" ? undefined : status;
+}
 
 export default function AnalysisDetailPage() {
   const params = useParams<{ id: string }>();
@@ -42,6 +72,51 @@ export default function AnalysisDetailPage() {
   const [applyToColumn, setApplyToColumn] = useState(true);
   const [decisionMsg, setDecisionMsg] = useState<string | null>(null);
   const [savingDecision, setSavingDecision] = useState(false);
+
+  // Affichage uniquement : filtres locaux, détails repliés, section active.
+  const [severity, setSeverity] = useState<SeverityFilter>("all");
+  const [search, setSearch] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [activeSection, setActiveSection] = useState(SECTIONS[0].id);
+
+  // Mise en évidence dans l'aperçu : liste complète (non plafonnée) + ligne à faire clignoter.
+  const [allAnomalies, setAllAnomalies] = useState<Anomaly[]>([]);
+  const [flashRow, setFlashRow] = useState<number | null>(null);
+  const [jumpNote, setJumpNote] = useState<string | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    getAnomalies(id)
+      .then(setAllAnomalies)
+      .catch(() => undefined);
+  }, [id]);
+
+  useEffect(
+    () => () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current);
+    },
+    [],
+  );
+
+  /** Clic sur une carte de la section F : défile jusqu'à la ligne du tableau et la fait clignoter. */
+  function jumpToRow(event: React.MouseEvent, anomaly: Anomaly) {
+    const target = event.target as HTMLElement;
+    if (target.closest("button, a, input, textarea, select, label")) return;
+    if (anomaly.row_index == null) return;
+    const row = document.getElementById(`dataset-row-${anomaly.row_index}`);
+    if (!row) {
+      setJumpNote(
+        `La ligne ${anomaly.row_index + 1} n’est pas affichée dans l’aperçu. Choisissez sa catégorie dans « Mettre en évidence » puis cochez « Afficher uniquement les lignes concernées ».`,
+      );
+      return;
+    }
+    setJumpNote(null);
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlashRow(anomaly.row_index);
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlashRow(null), 1800);
+  }
 
   useEffect(() => {
     if (!id) return;
@@ -119,6 +194,24 @@ export default function AnalysisDetailPage() {
       .catch(() => undefined);
   }, [id, category]);
 
+  // Mini-navigation : surligne la section visible.
+  useEffect(() => {
+    if (!analysis) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) setActiveSection(entry.target.id);
+        }
+      },
+      { rootMargin: "-25% 0px -60% 0px" },
+    );
+    for (const s of SECTIONS) {
+      const el = document.getElementById(s.id);
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [analysis]);
+
   const missingCells = useMemo(() => {
     if (!analysis?.profile) return 0;
     return Object.values(analysis.profile.missing_by_column).reduce((a, b) => a + b, 0);
@@ -128,6 +221,24 @@ export default function AnalysisDetailPage() {
     if (!analysis?.profile) return 0;
     return Object.values(analysis.profile.missing_by_column).filter((n) => n > 0).length;
   }, [analysis]);
+
+  const visibleAnomalies = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return anomalies.filter((a) => {
+      if (severity !== "all" && a.severity !== severity) return false;
+      if (!term) return true;
+      const haystack = [
+        a.explanation,
+        a.column_name ?? "",
+        a.method ?? "",
+        a.row_index != null ? `ligne ${a.row_index + 1}` : "",
+        categoryLabel(a.category),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(term);
+    });
+  }, [anomalies, severity, search]);
 
   const fileType = analysis
     ? analysis.source_format === "sav" || analysis.original_filename.toLowerCase().endsWith(".sav")
@@ -148,7 +259,16 @@ export default function AnalysisDetailPage() {
     }
   }
 
-  if (error) {
+  function toggleDetails(anomalyId: string) {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(anomalyId)) next.delete(anomalyId);
+      else next.add(anomalyId);
+      return next;
+    });
+  }
+
+  if (error && !analysis) {
     return (
       <AppShell title="Résultats de l’analyse">
         <ErrorBlock message={error} />
@@ -164,416 +284,461 @@ export default function AnalysisDetailPage() {
     );
   }
 
+  const score = analysis.score;
+  const chipBase = "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-label-sm transition-colors";
+  const chipOn = "bg-primary text-on-primary";
+  const chipOff = "border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container";
+
   return (
     <AppShell
       title="Résultats de l’analyse"
       subtitle={`${analysis.original_filename} · analyse du ${new Date(analysis.created_at).toLocaleString("fr-FR")}`}
-    >
-      <div className="mb-4 flex flex-wrap gap-2">
-        <Link
-          href="/nouvelle-analyse"
-          className="rounded-md bg-[var(--instad-orange)] px-3 py-2 text-sm font-semibold text-white"
-        >
-          Nouvelle analyse
-        </Link>
-        {analysis.has_spss_dictionary ? (
-          <Link
-            href={`/analyses/${analysis.id}/dictionnaire`}
-            className="rounded-md bg-[var(--instad-blue)] px-3 py-2 text-sm font-semibold text-white"
-          >
-            Dictionnaire des variables
+      actions={
+        <>
+          <Link href="/nouvelle-analyse" className={btnCta}>
+            <Icon name="plus" />
+            Nouvelle analyse
           </Link>
-        ) : null}
-        <Link
-          href="/historique"
-          className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-2 text-sm text-[var(--instad-blue)]"
-        >
-          Historique
-        </Link>
-      </div>
-
-      <div className="space-y-5">
-        {/* A. Identité */}
-        <SectionCard title="A. Identité du fichier">
-          <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-            <div>
-              <dt className="text-[var(--instad-muted)]">Nom</dt>
-              <dd className="font-medium text-[var(--instad-slate)]">{analysis.original_filename}</dd>
-            </div>
-            <div>
-              <dt className="text-[var(--instad-muted)]">Type</dt>
-              <dd className="font-medium text-[var(--instad-slate)]">{fileType}</dd>
-            </div>
-            <div>
-              <dt className="text-[var(--instad-muted)]">Taille</dt>
-              <dd className="font-medium text-[var(--instad-slate)]">
-                {formatBytes(analysis.file_size_bytes)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-[var(--instad-muted)]">Date de l’analyse</dt>
-              <dd className="font-medium text-[var(--instad-slate)]">
-                {new Date(analysis.created_at).toLocaleString("fr-FR")}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-[var(--instad-muted)]">Lignes</dt>
-              <dd className="font-medium text-[var(--instad-slate)]">{analysis.row_count}</dd>
-            </div>
-            <div>
-              <dt className="text-[var(--instad-muted)]">Colonnes</dt>
-              <dd className="font-medium text-[var(--instad-slate)]">{analysis.column_count}</dd>
-            </div>
-          </dl>
-        </SectionCard>
-
-        {/* B. Intégrité */}
-        <SectionCard title="B. Intégrité du fichier original">
-          <div className="flex flex-wrap items-center gap-3">
-            <span
-              className={`rounded-md px-3 py-1.5 text-sm font-semibold ${
-                integrityOk
-                  ? "bg-teal-50 text-teal-800"
-                  : "bg-red-50 text-red-800"
-              }`}
-            >
-              {integrityOk ? "Original protégé" : "Attention : original à vérifier"}
-            </span>
-            <p className="text-sm text-[var(--instad-muted)]">
-              L’analyse utilise une copie de travail. Le fichier original n’est jamais modifié.
-            </p>
-          </div>
-          <div className="mt-4 rounded-md bg-[var(--instad-blue-soft)]/50 p-3">
-            <p className="text-xs uppercase tracking-wide text-[var(--instad-muted)]">
-              Empreinte SHA-256
-            </p>
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <code className="break-all text-xs text-[var(--instad-slate)] sm:text-sm">
-                {analysis.sha256}
-              </code>
-              <button
-                type="button"
-                onClick={copySha}
-                className="rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-[var(--instad-blue)] ring-1 ring-[var(--instad-border)]"
-              >
-                {copied ? "Copié" : "Copier"}
-              </button>
-            </div>
-          </div>
-        </SectionCard>
-
-        {/* C. Score */}
-        <SectionCard title="C. Score initial de qualité">
-          {analysis.score ? (
-            <div className="grid gap-6 lg:grid-cols-2">
-              <div>
-                <ScoreBar score={analysis.score.total} />
-                <p className="mt-4 rounded-md border border-[var(--instad-border)] bg-[var(--instad-blue-soft)]/40 px-3 py-3 text-sm text-[var(--instad-slate)]">
-                  Phase 2 active : validité (si dictionnaire), cohérence, atypiques (IQR / Isolation
-                  Forest). Les atypiques restent en « à vérifier ».
-                </p>
-                <ul className="mt-3 space-y-1 text-sm text-[var(--instad-slate)]">
-                  <li>
-                    Complétude : <strong>{analysis.score.completeness}</strong> /{" "}
-                    {analysis.score.weights.completeness}
-                  </li>
-                  <li>
-                    Unicité : <strong>{analysis.score.uniqueness}</strong> /{" "}
-                    {analysis.score.weights.uniqueness}
-                  </li>
-                  <li>
-                    Validité : <strong>{analysis.score.validity}</strong> /{" "}
-                    {analysis.score.weights.validity} (
-                    {analysis.score.notes?.validity_status || "—"})
-                  </li>
-                  <li>
-                    Cohérence : <strong>{analysis.score.coherence}</strong> /{" "}
-                    {analysis.score.weights.coherence} (
-                    {analysis.score.notes?.coherence_status || "—"})
-                  </li>
-                  <li>
-                    Atypiques : <strong>{analysis.score.outliers}</strong> /{" "}
-                    {analysis.score.weights.outliers} (
-                    {analysis.score.notes?.outliers_status || "—"})
-                  </li>
-                </ul>
-              </div>
-              <div>
-                <ScoreChart score={analysis.score} />
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-[var(--instad-muted)]">Score indisponible.</p>
-          )}
-        </SectionCard>
-
-        {/* D. Résumé anomalies */}
-        <SectionCard title="D. Résumé des anomalies">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-md bg-[var(--instad-blue-soft)]/50 p-3">
-              <p className="text-xs text-[var(--instad-muted)]">Cellules manquantes</p>
-              <p className="text-2xl font-semibold text-[var(--instad-blue)]">{missingCells}</p>
-              <p className="text-xs text-[var(--instad-muted)]">{missingColumns} colonne(s) concernée(s)</p>
-            </div>
-            <div className="rounded-md bg-[var(--instad-blue-soft)]/50 p-3">
-              <p className="text-xs text-[var(--instad-muted)]">Lignes en doublon</p>
-              <p className="text-2xl font-semibold text-[var(--instad-blue)]">
-                {analysis.profile?.duplicate_row_count ?? 0}
-              </p>
-              <p className="text-xs text-[var(--instad-muted)]">
-                {analysis.profile?.duplicate_row_pct ?? 0} % du fichier
-              </p>
-            </div>
-            <div className="rounded-md bg-[var(--instad-blue-soft)]/50 p-3">
-              <p className="text-xs text-[var(--instad-muted)]">Anomalies listées</p>
-              <p className="text-2xl font-semibold text-[var(--instad-blue)]">{analysis.anomaly_count}</p>
-            </div>
-            <div className="rounded-md bg-[var(--instad-blue-soft)]/50 p-3">
-              <p className="text-xs text-[var(--instad-muted)]">Erreurs certaines</p>
-              <p className="text-2xl font-semibold text-[var(--instad-blue)]">{analysis.error_count}</p>
-            </div>
-          </div>
-        </SectionCard>
-
-        {/* E. Aperçu */}
-        <SectionCard title="E. Aperçu du dataset">
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-[var(--instad-blue-soft)]">
-                <tr>
-                  {analysis.columns.map((col) => (
-                    <th key={col} className="whitespace-nowrap px-3 py-2 font-semibold text-[var(--instad-blue-dark)]">
-                      {col}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {analysis.preview.map((row, idx) => (
-                  <tr key={idx} className="border-t border-[var(--instad-border)]">
-                    {analysis.columns.map((col) => (
-                      <td key={col} className="whitespace-nowrap px-3 py-2">
-                        {row[col] == null ? (
-                          <span className="rounded bg-red-50 px-1.5 py-0.5 text-xs font-medium italic text-red-700">
-                            manquant
-                          </span>
-                        ) : (
-                          String(row[col])
-                        )}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="mt-2 text-xs text-[var(--instad-muted)]">
-            Aperçu des premières lignes de la copie de travail uniquement.
-          </p>
-        </SectionCard>
-
-        {/* F. Liste anomalies */}
-        <SectionCard
-          title="F. Liste des anomalies"
-          action={
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Toutes catégories</option>
-              <option value="missing">Valeurs manquantes</option>
-              <option value="duplicate">Doublons</option>
-              <option value="duplicate_id">Identifiants dupliqués</option>
-              <option value="invalid_domain">Hors domaine (codes)</option>
-              <option value="incoherence">Incohérence</option>
-              <option value="outlier_iqr">Atypique IQR</option>
-              <option value="outlier_iforest">Atypique Isolation Forest</option>
-            </select>
-          }
-        >
-          {decisionMsg ? (
-            <div className="mb-3 rounded-md border border-teal-200 bg-teal-50 px-3 py-2 text-sm text-teal-900">
-              {decisionMsg}
-            </div>
+          {analysis.has_spss_dictionary ? (
+            <Link href={`/analyses/${analysis.id}/dictionnaire`} className={btnPrimary}>
+              <Icon name="book" />
+              Dictionnaire des variables
+            </Link>
           ) : null}
-          <div className="space-y-3">
-            {anomalies.map((anomaly) => {
-              const brief = explainAnomaly(anomaly);
-              const alreadyDecided = decidedIds.has(anomaly.id);
-              const panelOpen = validateId === anomaly.id;
+          <Link href="/historique" className={btnSecondary}>
+            <Icon name="history" />
+            Historique
+          </Link>
+        </>
+      }
+    >
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        {/* Mini-navigation */}
+        <aside className={`${cardClass} p-4 lg:sticky lg:top-24 lg:col-span-3`}>
+          <p className="mb-2 px-3 text-label-sm uppercase text-on-surface-variant">Sections du rapport</p>
+          <nav aria-label="Sections de l’analyse" className="flex flex-col gap-1">
+            {SECTIONS.map((s) => {
+              const active = activeSection === s.id;
               return (
-                <div
-                  key={anomaly.id}
-                  className="rounded-lg border border-[var(--instad-border)] bg-[var(--instad-blue-soft)]/20 p-4"
+                <a
+                  key={s.id}
+                  href={`#${s.id}`}
+                  className={`flex items-center justify-between gap-2 rounded-btn px-3 py-2 text-label transition-colors ${
+                    active ? "bg-primary-container text-primary" : "text-on-surface-variant hover:bg-surface-container"
+                  }`}
                 >
-                  <div className="mb-2 flex flex-wrap items-center gap-2">
-                    <span className="rounded-md bg-[var(--instad-blue-soft)] px-2 py-1 text-xs font-semibold text-[var(--instad-blue)]">
-                      {categoryLabel(anomaly.category)}
+                  <span className="flex items-center gap-2.5">
+                    <span className="tabular-nums">{s.letter}</span>
+                    <span>{s.label}</span>
+                  </span>
+                  {s.id === "section-f" ? (
+                    <span className="rounded-full bg-danger-container px-2 py-0.5 text-label-sm tabular-nums text-on-danger-container">
+                      {analysis.anomaly_count}
                     </span>
-                    <SeverityBadge severity={anomaly.severity} />
-                    <span className="rounded-md bg-white px-2 py-1 text-xs font-medium text-[var(--instad-muted)] ring-1 ring-[var(--instad-border)]">
-                      {actionLabel(anomaly.proposed_action)}
-                    </span>
-                    {alreadyDecided ? (
-                      <span className="rounded-md bg-teal-100 px-2 py-1 text-xs font-medium text-teal-800">
-                        déjà validé
-                      </span>
-                    ) : null}
-                    {anomaly.row_index == null && anomaly.column_name ? (
-                      <span className="rounded-md bg-[var(--instad-orange-soft)] px-2 py-1 text-xs font-semibold text-[var(--instad-orange)]">
-                        colonne entière
-                      </span>
-                    ) : null}
-                  </div>
-                  <p className="text-sm font-medium text-[var(--instad-slate)]">{anomaly.explanation}</p>
-                  <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-                    <div className="rounded-md bg-white/80 px-3 py-2 ring-1 ring-[var(--instad-border)]">
-                      <dt className="text-xs font-semibold uppercase tracking-wide text-[var(--instad-blue)]">
-                        Pourquoi c’est un problème
-                      </dt>
-                      <dd className="mt-1 text-[var(--instad-slate)]">{brief.pourquoi}</dd>
-                    </div>
-                    <div className="rounded-md bg-white/80 px-3 py-2 ring-1 ring-[var(--instad-border)]">
-                      <dt className="text-xs font-semibold uppercase tracking-wide text-[var(--instad-blue)]">
-                        Comment c’est détecté
-                      </dt>
-                      <dd className="mt-1 text-[var(--instad-slate)]">{brief.methode}</dd>
-                    </div>
-                    <div className="rounded-md bg-white/80 px-3 py-2 ring-1 ring-[var(--instad-border)]">
-                      <dt className="text-xs font-semibold uppercase tracking-wide text-[var(--instad-blue)]">
-                        Impact pour la décision
-                      </dt>
-                      <dd className="mt-1 text-[var(--instad-slate)]">{brief.impact}</dd>
-                    </div>
-                    <div className="rounded-md bg-white/80 px-3 py-2 ring-1 ring-[var(--instad-border)]">
-                      <dt className="text-xs font-semibold uppercase tracking-wide text-[var(--instad-orange)]">
-                        Action recommandée
-                      </dt>
-                      <dd className="mt-1 text-[var(--instad-slate)]">{brief.action}</dd>
-                    </div>
-                  </dl>
-                  <p className="mt-2 text-xs text-[var(--instad-muted)]">
-                    {anomaly.column_name ? `Colonne : ${anomaly.column_name}` : "Emplacement : fichier entier"}
-                    {anomaly.row_index != null ? ` · Ligne ${anomaly.row_index + 1}` : ""}
-                    {anomaly.current_value != null && anomaly.current_value !== ""
-                      ? ` · Valeur observée : ${anomaly.current_value}`
-                      : ""}
-                    {anomaly.method ? ` · Méthode : ${anomaly.method}` : ""}
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {!alreadyDecided ? (
-                      <button
-                        type="button"
-                        onClick={() => openValidate(anomaly.id)}
-                        className="rounded-md bg-[var(--instad-orange)] px-3 py-1.5 text-sm font-semibold text-white"
-                      >
-                        {panelOpen ? "Fermer" : "Valider"}
-                      </button>
-                    ) : null}
-                    <Link
-                      href={`/validation?analysisId=${id}&anomalyId=${anomaly.id}`}
-                      className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-1.5 text-sm font-medium text-[var(--instad-blue)]"
-                    >
-                      Ouvrir dans Validation
-                    </Link>
-                  </div>
-                  {panelOpen && !alreadyDecided ? (
-                    <div className="mt-3 space-y-3 rounded-md bg-white p-3 ring-1 ring-[var(--instad-border)]">
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-[var(--instad-muted)]">
-                          Justification (obligatoire)
-                        </label>
-                        <textarea
-                          value={justification}
-                          onChange={(e) => setJustification(e.target.value)}
-                          rows={3}
-                          placeholder='Ex. : « GPS_LON et GPS_LAT ont été retirés lors de la soumission du protocole d’anonymisation, donc valider. »'
-                          className="w-full rounded-md border border-[var(--instad-border)] px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs text-[var(--instad-muted)]">
-                          Valeur corrigée (optionnel, si Approuver)
-                        </label>
-                        <input
-                          value={correctedValue}
-                          onChange={(e) => setCorrectedValue(e.target.value)}
-                          className="w-full max-w-md rounded-md border border-[var(--instad-border)] px-3 py-2 text-sm"
-                          placeholder="ex. Djibouti"
-                        />
-                      </div>
-                      <label className="flex items-start gap-2 text-sm text-[var(--instad-slate)]">
-                        <input
-                          type="checkbox"
-                          className="mt-1"
-                          checked={applyToColumn}
-                          onChange={(e) => setApplyToColumn(e.target.checked)}
-                        />
-                        <span>
-                          <strong>Corriger / valider toute la colonne</strong>
-                          {anomaly.column_name ? ` « ${anomaly.column_name} »` : ""} en une seule
-                          fois (idéal si GPS ou autre variable manquante partout).
-                        </span>
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={savingDecision}
-                          onClick={() => submitDecision("approve")}
-                          className="rounded-md bg-[var(--instad-blue)] px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
-                        >
-                          Approuver
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingDecision}
-                          onClick={() => submitDecision("reject")}
-                          className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 disabled:opacity-60"
-                        >
-                          Rejeter
-                        </button>
-                        <button
-                          type="button"
-                          disabled={savingDecision}
-                          onClick={() => submitDecision("ignore")}
-                          className="rounded-md border border-[var(--instad-border)] bg-white px-3 py-2 text-sm disabled:opacity-60"
-                        >
-                          Ignorer
-                        </button>
-                      </div>
-                    </div>
                   ) : null}
-                </div>
+                </a>
               );
             })}
-            {anomalies.length === 0 ? (
-              <p className="text-sm text-[var(--instad-muted)]">Aucune anomalie pour ce filtre.</p>
-            ) : null}
-          </div>
-        </SectionCard>
-
-        {/* Phase 2 */}
-        <SectionCard title="Contrôle intelligent — Phase 2">
-          <p className="mb-3 text-sm text-[var(--instad-slate)]">
-            Opérationnel : validité des codes, cohérence, IQR, Isolation Forest, validation humaine,
-            copie corrigée, rapport HTML/JSON.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Link
-              href="/validation"
-              className="rounded-md bg-[var(--instad-orange)] px-3 py-2 text-sm font-semibold text-white"
-            >
+          </nav>
+          <div className="mt-4 flex flex-col gap-2 border-t border-outline-variant pt-4">
+            <Link href="/validation" className={`${btnCta} w-full`}>
               Valider les corrections
             </Link>
-            <Link
-              href="/rapport"
-              className="rounded-md bg-[var(--instad-blue)] px-3 py-2 text-sm font-semibold text-white"
-            >
+            <Link href="/rapport" className={`${btnSecondary} w-full`}>
               Générer le rapport
             </Link>
           </div>
-        </SectionCard>
+        </aside>
+
+        <div className="flex flex-col gap-6 lg:col-span-9">
+          {/* A. Identité */}
+          <SectionCard id="section-a" title="A. Identité du fichier" action={<span className="text-body-sm text-on-surface-variant">Métadonnées extraites</span>}>
+            <dl className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+              {[
+                ["Nom", analysis.original_filename],
+                ["Type", fileType],
+                ["Taille", formatBytes(analysis.file_size_bytes)],
+                ["Date de l’analyse", new Date(analysis.created_at).toLocaleString("fr-FR")],
+                ["Lignes", String(analysis.row_count)],
+                ["Colonnes", String(analysis.column_count)],
+              ].map(([label, value]) => (
+                <div key={label} className="flex flex-col gap-1">
+                  <dt className="text-label-sm uppercase text-on-surface-variant">{label}</dt>
+                  <dd className="break-all text-body font-medium tabular-nums text-on-surface">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </SectionCard>
+
+          {/* B. Intégrité */}
+          <SectionCard
+            id="section-b"
+            title="B. Intégrité du fichier original"
+            action={
+              integrityOk ? (
+                <Badge tone="success" icon="shield">
+                  Original protégé
+                </Badge>
+              ) : (
+                <Badge tone="error" icon="alert">
+                  Attention : original à vérifier
+                </Badge>
+              )
+            }
+          >
+            <p className="text-body text-on-surface-variant">
+              L’analyse utilise une copie de travail. Le fichier original n’est jamais modifié.
+            </p>
+            <div className="flex flex-col justify-between gap-4 rounded-tile border border-outline-variant bg-surface-low p-4 sm:flex-row sm:items-center">
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-label-sm uppercase text-on-surface-variant">Empreinte SHA-256</span>
+                <code className="break-all font-mono text-mono-sm text-on-surface">{analysis.sha256}</code>
+              </div>
+              <button type="button" onClick={copySha} className={`${btnSecondary} shrink-0`}>
+                <Icon name={copied ? "check" : "copy"} className="h-4 w-4 text-on-surface-variant" />
+                {copied ? "Copié" : "Copier"}
+              </button>
+            </div>
+          </SectionCard>
+
+          {/* C. Score */}
+          <SectionCard
+            id="section-c"
+            title="C. Score initial de qualité"
+            action={
+              score ? (
+                <Badge tone={scoreTone(score.total)}>
+                  {score.total >= 80 ? "Niveau satisfaisant" : score.total >= 60 ? "Niveau à surveiller" : "Niveau insuffisant"}
+                </Badge>
+              ) : null
+            }
+          >
+            {score ? (
+              <>
+                <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-12">
+                  <div className="flex flex-col items-center justify-center gap-2 md:col-span-5">
+                    <ScoreGauge score={score.total} />
+                  </div>
+                  <div className="flex flex-col gap-4 md:col-span-7">
+                    <DimensionBar label="Complétude" value={score.completeness} max={score.weights.completeness} />
+                    <DimensionBar label="Unicité (sans doublons)" value={score.uniqueness} max={score.weights.uniqueness} />
+                    <DimensionBar
+                      label="Validité des formats"
+                      value={score.validity}
+                      max={score.weights.validity}
+                      note={statusNote(score.notes?.validity_status)}
+                    />
+                    <DimensionBar
+                      label="Cohérence"
+                      value={score.coherence}
+                      max={score.weights.coherence}
+                      note={statusNote(score.notes?.coherence_status)}
+                    />
+                    <DimensionBar
+                      label="Valeurs atypiques"
+                      value={score.outliers}
+                      max={score.weights.outliers}
+                      note={statusNote(score.notes?.outliers_status)}
+                    />
+                  </div>
+                </div>
+                <InfoBlock>
+                  Phase 2 active : validité (si dictionnaire), cohérence, atypiques (IQR / Isolation
+                  Forest). Les atypiques restent en « à vérifier ».
+                </InfoBlock>
+              </>
+            ) : (
+              <p className="text-body text-on-surface-variant">Score indisponible.</p>
+            )}
+          </SectionCard>
+
+          {/* D. Résumé anomalies */}
+          <SectionCard id="section-d" title="D. Synthèse des contrôles">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
+                <div>
+                  <p className="text-body text-on-surface">Cellules manquantes</p>
+                  <p className="text-body-sm text-on-surface-variant">{missingColumns} colonne(s) concernée(s)</p>
+                </div>
+                <span className={`text-label tabular-nums ${missingCells > 0 ? "text-danger" : "text-success"}`}>
+                  {missingCells} cellule{missingCells > 1 ? "s" : ""}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
+                <div>
+                  <p className="text-body text-on-surface">Lignes en doublon</p>
+                  <p className="text-body-sm text-on-surface-variant">
+                    {analysis.profile?.duplicate_row_pct ?? 0} % du fichier
+                  </p>
+                </div>
+                <span
+                  className={`text-label tabular-nums ${(analysis.profile?.duplicate_row_count ?? 0) > 0 ? "text-danger" : "text-success"}`}
+                >
+                  {analysis.profile?.duplicate_row_count ?? 0} détecté(s)
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
+                <p className="text-body text-on-surface">Anomalies listées</p>
+                <span className="text-label tabular-nums text-primary">{analysis.anomaly_count}</span>
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
+                <p className="text-body text-on-surface">Erreurs certaines</p>
+                <span className={`text-label tabular-nums ${analysis.error_count > 0 ? "text-danger" : "text-success"}`}>
+                  {analysis.error_count}
+                </span>
+              </div>
+            </div>
+          </SectionCard>
+
+          {/* E. Aperçu (avec mise en évidence des anomalies) */}
+          <DatasetPreview
+            analysisId={analysis.id}
+            columns={analysis.columns}
+            preview={analysis.preview}
+            anomalies={allAnomalies.length > 0 ? allAnomalies : analysis.anomalies}
+            flashRow={flashRow}
+          />
+
+          {/* F. Liste anomalies */}
+          <section id="section-f" className="flex scroll-mt-24 flex-col gap-6">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex flex-col gap-1">
+                <h2 className="text-headline text-primary">F. Liste des anomalies</h2>
+                <p className="text-body tabular-nums text-on-surface-variant">
+                  {visibleAnomalies.length} anomalie(s) affichée(s) · prêtes pour validation humaine
+                </p>
+              </div>
+              <div className="w-full sm:w-64">
+                <label htmlFor="category-filter" className="sr-only">
+                  Filtrer par catégorie
+                </label>
+                <select
+                  id="category-filter"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className={`${selectClass} w-full`}
+                >
+                  <option value="">Toutes catégories</option>
+                  <option value="missing">Valeurs manquantes</option>
+                  <option value="duplicate">Doublons</option>
+                  <option value="duplicate_id">Identifiants dupliqués</option>
+                  <option value="invalid_domain">Hors domaine (codes)</option>
+                  <option value="incoherence">Incohérence</option>
+                  <option value="outlier_iqr">Atypique IQR</option>
+                  <option value="outlier_iforest">Atypique Isolation Forest</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+              <div className="relative max-w-md flex-1">
+                <span className="pointer-events-none absolute left-3 top-2.5 text-on-surface-variant">
+                  <Icon name="search" />
+                </span>
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Rechercher une colonne, une ligne ou une méthode…"
+                  aria-label="Rechercher une anomalie"
+                  className={`${inputClass} h-10 pl-10`}
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrer par sévérité">
+                <button type="button" onClick={() => setSeverity("all")} className={`${chipBase} ${severity === "all" ? chipOn : chipOff}`}>
+                  Toutes
+                </button>
+                <button type="button" onClick={() => setSeverity("error")} className={`${chipBase} ${severity === "error" ? chipOn : chipOff}`}>
+                  <span className="h-2 w-2 rounded-full bg-danger" aria-hidden="true" />
+                  Erreur certaine
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSeverity("to_verify")}
+                  className={`${chipBase} ${severity === "to_verify" ? chipOn : chipOff}`}
+                >
+                  <span className="h-2 w-2 rounded-full bg-warning" aria-hidden="true" />
+                  À vérifier
+                </button>
+              </div>
+            </div>
+
+            {decisionMsg ? <SuccessBlock message={decisionMsg} /> : null}
+            {jumpNote ? <InfoBlock>{jumpNote}</InfoBlock> : null}
+            {error ? <ErrorBlock message={error} /> : null}
+
+            <div className="flex flex-col gap-6">
+              {visibleAnomalies.map((anomaly) => {
+                const brief = explainAnomaly(anomaly);
+                const alreadyDecided = decidedIds.has(anomaly.id);
+                const panelOpen = validateId === anomaly.id;
+                const detailsOpen = !collapsed.has(anomaly.id);
+                const meta = [
+                  anomaly.column_name ? `Colonne : ${anomaly.column_name}` : "Emplacement : fichier entier",
+                  anomaly.row_index != null ? `Ligne ${anomaly.row_index + 1}` : null,
+                  anomaly.current_value != null && anomaly.current_value !== ""
+                    ? `Valeur observée : ${anomaly.current_value}`
+                    : null,
+                  anomaly.method ? `Méthode : ${anomaly.method}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <article
+                    key={anomaly.id}
+                    onClick={(e) => jumpToRow(e, anomaly)}
+                    title={anomaly.row_index != null ? `Cliquer pour voir la ligne ${anomaly.row_index + 1} dans l’aperçu` : undefined}
+                    className={`${cardClass} flex flex-col gap-4 ${anomaly.row_index != null ? "cursor-pointer hover:border-primary/40" : ""}`}
+                  >
+                    <header className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="info">{categoryLabel(anomaly.category)}</Badge>
+                        <SeverityBadge severity={anomaly.severity} />
+                        <Badge tone="neutral">{actionLabel(anomaly.proposed_action)}</Badge>
+                        {alreadyDecided ? <Badge tone="success">déjà validé</Badge> : null}
+                        {anomaly.row_index == null && anomaly.column_name ? (
+                          <Badge tone="warning">colonne entière</Badge>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        aria-expanded={detailsOpen}
+                        onClick={() => toggleDetails(anomaly.id)}
+                        className="inline-flex items-center gap-1.5 text-label-sm text-on-surface-variant hover:text-primary"
+                      >
+                        {detailsOpen ? "Masquer les détails" : "Afficher les détails"}
+                        <Icon name={detailsOpen ? "chevronUp" : "chevronDown"} className="h-4 w-4" />
+                      </button>
+                    </header>
+
+                    <p className="text-body text-pretty text-on-surface">{anomaly.explanation}</p>
+
+                    {detailsOpen ? (
+                      <dl className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                        {[
+                          ["Pourquoi c’est un problème", brief.pourquoi],
+                          ["Comment c’est détecté", brief.methode],
+                          ["Impact pour la décision", brief.impact],
+                        ].map(([label, text]) => (
+                          <div key={label} className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-low p-4">
+                            <dt className="text-label-sm uppercase text-primary">{label}</dt>
+                            <dd className="text-body-sm text-on-surface-variant">{text}</dd>
+                          </div>
+                        ))}
+                        <div className="flex flex-col gap-1 rounded-tile border border-cta/40 bg-cta-soft p-4">
+                          <dt className="text-label-sm uppercase text-on-cta-soft">Action recommandée</dt>
+                          <dd className="text-body-sm text-on-cta-soft">{brief.action}</dd>
+                        </div>
+                      </dl>
+                    ) : null}
+
+                    <footer className="flex flex-col justify-between gap-4 border-t border-outline-variant pt-3 sm:flex-row sm:items-center">
+                      <span className="break-all font-mono text-mono-sm text-on-surface-variant">{meta}</span>
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {!alreadyDecided ? (
+                          <button type="button" onClick={() => openValidate(anomaly.id)} className={btnPrimary}>
+                            {panelOpen ? "Fermer" : "Valider"}
+                          </button>
+                        ) : null}
+                        <Link href={`/validation?analysisId=${id}&anomalyId=${anomaly.id}`} className={btnSecondary}>
+                          Ouvrir dans Validation
+                        </Link>
+                      </div>
+                    </footer>
+
+                    {panelOpen && !alreadyDecided ? (
+                      <div className="flex flex-col gap-4 rounded-tile border border-outline-variant bg-surface-low p-4">
+                        <div>
+                          <label className={fieldLabel}>Justification (obligatoire)</label>
+                          <textarea
+                            value={justification}
+                            onChange={(e) => setJustification(e.target.value)}
+                            rows={3}
+                            placeholder='Ex. : « GPS_LON et GPS_LAT ont été retirés lors de la soumission du protocole d’anonymisation, donc valider. »'
+                            className={inputClass}
+                          />
+                        </div>
+                        <div className="max-w-md">
+                          <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
+                          <input
+                            value={correctedValue}
+                            onChange={(e) => setCorrectedValue(e.target.value)}
+                            className={inputClass}
+                            placeholder="ex. Djibouti"
+                          />
+                        </div>
+                        <label className="flex items-start gap-2 text-body text-on-surface">
+                          <input
+                            type="checkbox"
+                            className="mt-1 accent-[#0b2e6b]"
+                            checked={applyToColumn}
+                            onChange={(e) => setApplyToColumn(e.target.checked)}
+                          />
+                          <span>
+                            <strong>Corriger / valider toute la colonne</strong>
+                            {anomaly.column_name ? ` « ${anomaly.column_name} »` : ""} en une seule fois
+                            (idéal si GPS ou autre variable manquante partout).
+                          </span>
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={savingDecision}
+                            onClick={() => submitDecision("approve")}
+                            className={btnPrimary}
+                          >
+                            Approuver
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingDecision}
+                            onClick={() => submitDecision("reject")}
+                            className={btnDanger}
+                          >
+                            Rejeter
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingDecision}
+                            onClick={() => submitDecision("ignore")}
+                            className={btnSecondary}
+                          >
+                            Ignorer
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </article>
+                );
+              })}
+              {visibleAnomalies.length === 0 ? (
+                <div className={`${cardClass} text-center text-body text-on-surface-variant`}>
+                  Aucune anomalie pour ce filtre.
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          {/* Phase 2 */}
+          <section className={`${cardClass} flex flex-col justify-between gap-4 sm:flex-row sm:items-center`}>
+            <div className="flex flex-col gap-1">
+              <h2 className="text-headline text-primary">Contrôle intelligent — Phase 2</h2>
+              <p className="text-body text-on-surface-variant">
+                Opérationnel : validité des codes, cohérence, IQR, Isolation Forest, validation humaine,
+                copie corrigée, rapport HTML/JSON.
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <Link href="/validation" className={btnCta}>
+                Valider les corrections
+              </Link>
+              <Link href="/rapport" className={btnPrimary}>
+                Générer le rapport
+                <Icon name="arrowRight" className="h-4 w-4" />
+              </Link>
+            </div>
+          </section>
+        </div>
       </div>
     </AppShell>
   );

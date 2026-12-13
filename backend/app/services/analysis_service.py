@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
+import pandas as pd
+
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
@@ -17,6 +19,8 @@ from app.schemas.analysis import (
     AnalysisSummary,
     AnomalyOut,
     DatasetProfile,
+    DatasetRow,
+    DatasetRowsOut,
     ScoreBreakdown,
     SpssDictionary,
 )
@@ -31,6 +35,22 @@ from app.services.scoring_service import ScoringService
 from app.services.spss_service import SpssService
 from app.services.validation_service import ValidationService
 from app.services.yaml_rules_service import YamlRulesService
+
+# Petit cache (lecture seule) des copies de travail déjà chargées : évite de relire un gros
+# fichier (100 000 lignes) à chaque demande de lignes. Clé : chemin + date de modification.
+_FRAME_CACHE: dict[tuple[str, float], pd.DataFrame] = {}
+_FRAME_CACHE_MAX = 2
+
+
+def _cached_working_frame(files: FileService, path: Path) -> pd.DataFrame:
+    key = (str(path), path.stat().st_mtime)
+    frame = _FRAME_CACHE.get(key)
+    if frame is None:
+        frame = files.load_dataframe(path)
+        if len(_FRAME_CACHE) >= _FRAME_CACHE_MAX:
+            _FRAME_CACHE.pop(next(iter(_FRAME_CACHE)))
+        _FRAME_CACHE[key] = frame
+    return frame
 
 
 class AnalysisService:
@@ -189,6 +209,38 @@ class AnalysisService:
         else:
             frame.to_excel(out_path, index=False, engine="openpyxl")
         return out_path
+
+    def get_rows(self, analysis_id: str, indices: list[int], limit: int = 200) -> DatasetRowsOut | None:
+        """Renvoie des lignes précises de la copie de travail, en lecture seule.
+
+        Sert à la mise en évidence des anomalies hors de l'aperçu. Le fichier n'est jamais
+        modifié ; le résultat est plafonné à `limit` lignes.
+        """
+        row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if not row:
+            return None
+        df = _cached_working_frame(self.files, Path(row.working_path))
+        total = len(df)
+        wanted = sorted({i for i in indices if 0 <= i < total})
+        selected = wanted[:limit]
+        rows: list[DatasetRow] = []
+        if selected:
+            subset = df.iloc[selected]
+            for position, (_, series) in zip(selected, subset.iterrows()):
+                rows.append(
+                    DatasetRow(
+                        row_index=int(position),
+                        values={str(k): self.profiling._json_safe(v) for k, v in series.items()},
+                    )
+                )
+        return DatasetRowsOut(
+            total_rows=total,
+            requested=len(wanted),
+            returned=len(rows),
+            limit=limit,
+            columns=[str(c) for c in df.columns],
+            rows=rows,
+        )
 
     def get_anomalies(
         self,

@@ -15,6 +15,7 @@ from app.schemas.analysis import (
     AnalysisDetail,
     AnalysisSummary,
     AnomalyOut,
+    DatasetRowsOut,
     DecisionCreate,
     DecisionOut,
     SpssDictionary,
@@ -83,6 +84,28 @@ def export_dictionary(
         filename=path.name,
         headers={"X-Export-Scope": "dictionary-only"},
     )
+
+
+@router.get("/{analysis_id}/rows", response_model=DatasetRowsOut)
+def get_rows(
+    analysis_id: str,
+    indices: str = Query(default="", description="Index de lignes (0-based) séparés par des virgules"),
+    limit: int = Query(default=200, ge=1, le=200),
+    service: AnalysisService = Depends(get_analysis_service),
+) -> DatasetRowsOut:
+    """Lignes précises de la copie de travail — lecture seule, plafonnées à 200."""
+    parsed: list[int] = []
+    for part in indices.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.lstrip("-").isdigit():
+            raise HTTPException(status_code=400, detail=f"Index de ligne invalide : {part}")
+        parsed.append(int(part))
+    result = service.get_rows(analysis_id, parsed, limit=limit)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Analyse introuvable.")
+    return result
 
 
 @router.get("/{analysis_id}/anomalies", response_model=list[AnomalyOut])
