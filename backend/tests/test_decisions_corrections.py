@@ -208,3 +208,51 @@ def test_download_corrected_working_copy(client, sample_csv, tmp_data_dirs):
     original = next(Path(tmp_data_dirs.originals_dir).iterdir())
     assert sha256_file(original) == analysis["sha256"]
     assert pd.read_csv(original).shape[0] == 5  # l'original garde ses 5 lignes
+
+
+def test_batch_decisions_persist_and_are_all_or_nothing(client, sample_csv):
+    analysis = _create(client, sample_csv)
+    base = f"/api/v1/analyses/{analysis['id']}"
+    first, second, third = _row_level(analysis["anomalies"], "duplicate")[:3]
+
+    refused = client.post(
+        f"{base}/decisions/batch",
+        json={"decisions": [
+            {"anomaly_id": first["id"], "decision": "ignore"},
+            {"anomaly_id": second["id"], "decision": "reject"},  # sans justification
+        ]},
+    )
+    assert refused.status_code == 400
+    assert _status(client, analysis["id"], first["id"]) == "pending"  # rien n'a été enregistré
+
+    accepted = client.post(
+        f"{base}/decisions/batch",
+        json={"decisions": [
+            {"anomaly_id": first["id"], "decision": "ignore"},
+            {"anomaly_id": second["id"], "decision": "reject", "comment": "Faux positif confirmé."},
+            {"anomaly_id": third["id"], "decision": "approve"},
+        ]},
+    )
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["recorded"] == 3
+    # Relecture complète (équivalent d'un rechargement de page)
+    statuses = {a["id"]: a["status"] for a in client.get(base).json()["anomalies"]}
+    assert (statuses[first["id"]], statuses[second["id"]], statuses[third["id"]]) == (
+        "ignored",
+        "rejected",
+        "approved",
+    )
+    assert client.post(f"{base}/decisions/batch", json={"decisions": []}).status_code == 422
+
+
+def test_remove_duplicates_resolves_every_duplicate_anomaly(client, sample_csv):
+    analysis = _create(client, sample_csv)
+    base = f"/api/v1/analyses/{analysis['id']}"
+    duplicates = [a for a in analysis["anomalies"] if a["category"] == "duplicate"]
+    assert any(a["row_index"] is None for a in duplicates)  # résumé + détails
+    client.post(f"{base}/duplicates/remove")
+    after = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
+    assert {after[a["id"]] for a in duplicates} == {"approved"}
+    client.post(f"{base}/duplicates/undo")
+    after = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
+    assert {after[a["id"]] for a in duplicates} == {"pending"}

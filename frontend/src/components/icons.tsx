@@ -38,6 +38,7 @@ const PATHS = {
   chevronUp: ["m18 15-6-6-6 6"],
   chevronRight: ["m9 18 6-6-6-6"],
   check: ["M20 6 9 17l-5-5"],
+  skipForward: ["M5 4l10 8-10 8V4z", "M19 5v14"],
   checkCircle: ["M22 11.08V12a10 10 0 1 1-5.93-9.14", "m9 11 3 3L22 4"],
   hardDrive: [
     "M22 12H2",

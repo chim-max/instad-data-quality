@@ -18,6 +18,7 @@ from app.schemas.analysis import (
     AnomalyOut,
     CorrectionOut,
     DatasetRowsOut,
+    DecisionBatch,
     DecisionCreate,
     DecisionOut,
     DuplicatesOut,
@@ -173,6 +174,19 @@ def create_decision(
     out = DecisionOut.model_validate(row)
     out.cascaded_count = cascaded
     return out
+
+
+@router.post("/{analysis_id}/decisions/batch", status_code=status.HTTP_201_CREATED)
+def create_decisions_batch(
+    analysis_id: str,
+    body: DecisionBatch,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    """Valider / Rejeter / Ignorer plusieurs lignes d'un coup (une seule transaction)."""
+    count = service.corrections.record_decisions(
+        analysis_id, [item.model_dump() for item in body.decisions]
+    )
+    return {"recorded": count, "message": f"{count} décision(s) enregistrée(s)."}
 
 
 @router.delete("/{analysis_id}/decisions/{anomaly_id}")

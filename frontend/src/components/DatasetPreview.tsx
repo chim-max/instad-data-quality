@@ -2,14 +2,16 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
+import { JustificationDialog } from "@/components/JustificationDialog";
 import { Badge, SectionCard, Spinner, Tone, categoryLabel, selectClass } from "@/components/ui";
 import {
   Anomaly,
   AnomalyStatus,
   DatasetRow,
   DuplicateRow,
+  DecisionInput,
   DuplicatesOut,
-  createDecision,
+  createDecisions,
   getDuplicates,
   getFirstRows,
   getRows,
@@ -73,7 +75,19 @@ const STATUS_STYLE: Record<
   },
 };
 
-const DECISION_LABEL = { approve: "validée", reject: "rejetée (faux positif)", ignore: "ignorée" } as const;
+type Decision = "approve" | "reject" | "ignore";
+const DECISION_LABEL: Record<Decision, string> = {
+  approve: "validée(s)",
+  reject: "rejetée(s) (faux positif)",
+  ignore: "ignorée(s)",
+};
+
+/** Fenêtre de justification ouverte (une ligne ou une sélection). */
+type DialogState = { mode: "reject" | "validate"; indices: number[]; title: string; description?: string };
+
+/** Boutons-icônes de la colonne « Actions » (32 px). */
+const ICON_BTN =
+  "inline-flex h-8 w-8 items-center justify-center rounded-btn transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Petits boutons pour les actions en ligne du tableau. */
 const SMALL_BTN =
@@ -86,7 +100,7 @@ const MEDIUM_BTN = SMALL_BTN.replace("h-8", "h-10").replace("px-2.5", "px-4").re
 const mediumDanger = `${MEDIUM_BTN} border border-danger/30 bg-danger-container text-on-danger-container hover:opacity-90`;
 const mediumSecondary = `${MEDIUM_BTN} border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container`;
 const smallInput =
-  "h-8 w-36 rounded-btn border border-outline-variant bg-surface-lowest px-2 text-body-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:ring-2 focus:ring-primary";
+  "h-8 rounded-btn border border-outline-variant bg-surface-lowest px-2 text-body-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:ring-2 focus:ring-primary";
 
 type Mark = {
   status: AnomalyStatus;
@@ -99,6 +113,8 @@ type Mark = {
 };
 
 const statusOf = (a: Anomaly): AnomalyStatus => a.status ?? "pending";
+/** Anomalies propres à la ligne encore en attente de décision. */
+const pendingOf = (mark: Mark) => mark.own.filter((a) => statusOf(a) === "pending");
 const stronger = (a: AnomalyStatus, b: AnomalyStatus) =>
   STATUS_PRIORITY.indexOf(a) <= STATUS_PRIORITY.indexOf(b) ? a : b;
 const draftKey = (row: number, col: string) => `${row}|${col}`;
@@ -145,11 +161,12 @@ export function DatasetPreview({
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // Corrections en ligne
+  // Corrections en ligne et sélection multiple
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [rejecting, setRejecting] = useState<number | null>(null);
-  const [rejectText, setRejectText] = useState("");
-  const [busy, setBusy] = useState<number | "dedupe" | null>(null);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<boolean | "dedupe">(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -283,52 +300,160 @@ export function DatasetPreview({
     return baseRows;
   }, [dupMode, dups, onlyAffected, highlightOn, fetched, baseRows]);
 
+  // Lignes affichées sur lesquelles une action est possible (au moins une anomalie en attente).
+  const actionable = useMemo(() => {
+    const list: number[] = [];
+    if (!highlightOn || dupMode) return list;
+    for (const row of rows) {
+      const mark = marks.get(row.row_index);
+      if (mark && pendingOf(mark).length > 0) list.push(row.row_index);
+    }
+    return list;
+  }, [rows, marks, highlightOn, dupMode]);
+  // La sélection ne garde que les lignes encore affichées et en attente.
+  const selection = useMemo(() => actionable.filter((i) => picked.has(i)), [actionable, picked]);
+  const allPicked = actionable.length > 0 && selection.length === actionable.length;
+
   function changeSelection(value: string) {
     setSelected(value);
-    setRejecting(null);
+    setPicked(new Set());
     setNotice(null);
     setActionError(null);
   }
 
-  /** Enregistre la même décision pour toutes les anomalies en attente de la ligne. */
-  async function decide(idx: number, mark: Mark, decision: "approve" | "reject" | "ignore", justification?: string) {
-    const targets = mark.own.filter((a) => statusOf(a) === "pending");
-    if (targets.length === 0) return;
-    setBusy(idx);
-    setActionError(null);
-    setNotice(null);
-    try {
-      for (const a of targets) {
-        const value = a.column_name ? drafts[draftKey(idx, a.column_name)]?.trim() : undefined;
-        await createDecision(analysisId, {
+  function togglePick(idx: number) {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  }
+
+  /** Colonnes de la ligne à corriger : valeur manquante (obligatoire) ou valeur corrigée (facultative). */
+  function editableOf(mark: Mark): Map<string, "missing" | "value"> {
+    const editable = new Map<string, "missing" | "value">();
+    for (const a of pendingOf(mark)) {
+      if (!a.column_name || !columns.includes(a.column_name)) continue;
+      if (a.category === "missing" || editable.get(a.column_name) !== "missing") {
+        editable.set(a.column_name, a.category === "missing" ? "missing" : "value");
+      }
+    }
+    return editable;
+  }
+  const draftOf = (idx: number, col: string) => (drafts[draftKey(idx, col)] ?? "").trim();
+  const missingEmpty = (idx: number, mark: Mark) =>
+    [...editableOf(mark).entries()].some(([col, kind]) => kind === "missing" && !draftOf(idx, col));
+  const hasDraft = (idx: number, mark: Mark) => [...editableOf(mark).keys()].some((col) => draftOf(idx, col) !== "");
+
+  /** Enregistre une décision pour toutes les anomalies en attente des lignes données (un seul appel). */
+  async function submit(indices: number[], decision: Decision, comment?: string): Promise<boolean> {
+    const inputs: DecisionInput[] = [];
+    let done = 0;
+    let skipped = 0;
+    for (const idx of indices) {
+      const mark = marks.get(idx);
+      if (!mark) continue;
+      if (decision === "approve" && missingEmpty(idx, mark)) {
+        skipped += 1; // une valeur manquante doit être saisie avant de valider
+        continue;
+      }
+      for (const a of pendingOf(mark)) {
+        const value = a.column_name ? draftOf(idx, a.column_name) : "";
+        inputs.push({
           anomaly_id: a.id,
           decision,
-          comment: justification,
+          comment: comment || undefined,
           corrected_value: decision === "approve" && value ? value : undefined,
           decided_by: "agent_humain",
           apply_to_column: false,
         });
       }
+      done += 1;
+    }
+    setActionError(null);
+    setNotice(null);
+    if (inputs.length === 0) {
+      setActionError("Saisissez la valeur manquante avant de valider.");
+      return false;
+    }
+    setBusy(true);
+    try {
+      await createDecisions(analysisId, inputs);
+      const finished = new Set(indices);
       setDrafts((prev) => {
         const next = { ...prev };
-        for (const key of Object.keys(next)) if (key.startsWith(`${idx}|`)) delete next[key];
+        for (const key of Object.keys(next)) if (finished.has(Number(key.split("|")[0]))) delete next[key];
         return next;
       });
-      setRejecting(null);
-      setRejectText("");
-      setNotice(`Ligne ${idx + 1} : ${targets.length} anomalie(s) ${DECISION_LABEL[decision]}.`);
+      setPicked((prev) => new Set([...prev].filter((i) => !finished.has(i))));
+      setNotice(
+        `${done} ligne(s) ${DECISION_LABEL[decision]}` +
+          (skipped ? ` · ${skipped} ligne(s) non validée(s) : valeur manquante à saisir.` : "."),
+      );
       await onChanged();
+      return true;
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Échec de la décision.");
+      const message = err instanceof Error ? err.message : "Échec de la décision.";
+      setActionError(message);
+      setDialogError(message);
+      return false;
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
+  }
+
+  /** Titre « ligne N · colonne = valeur » de la fenêtre pour une ligne. */
+  function rowLabel(idx: number): string {
+    const mark = marks.get(idx);
+    const row = rows.find((r) => r.row_index === idx);
+    const col = mark ? pendingOf(mark).find((a) => a.column_name)?.column_name : undefined;
+    if (!col || !row) return `ligne ${idx + 1}`;
+    const value = row.values[col];
+    return `ligne ${idx + 1} · ${col} = ${value == null ? "manquant" : String(value)}`;
+  }
+
+  function openDialog(mode: DialogState["mode"], indices: number[]) {
+    setDialogError(null);
+    const single = indices.length === 1;
+    if (mode === "reject") {
+      setDialog({
+        mode,
+        indices,
+        title: single ? `Rejeter l’anomalie — ${rowLabel(indices[0])}` : `Rejeter ${indices.length} lignes sélectionnées`,
+        description:
+          "Rejeter signifie que ce n’est pas une erreur (faux positif). La justification est conservée dans le journal.",
+      });
+    } else {
+      setDialog({
+        mode,
+        indices,
+        title: single ? `Valider la correction — ${rowLabel(indices[0])}` : `Valider ${indices.length} lignes sélectionnées`,
+        description: "La valeur saisie remplace la valeur actuelle dans la copie de travail (l’original n’est pas modifié).",
+      });
+    }
+  }
+
+  /** Valider : commentaire facultatif proposé seulement si une valeur a été modifiée. */
+  function validate(indices: number[]) {
+    const changed = indices.some((idx) => {
+      const mark = marks.get(idx);
+      return mark ? hasDraft(idx, mark) : false;
+    });
+    if (changed) openDialog("validate", indices);
+    else void submit(indices, "approve");
+  }
+
+  async function confirmDialog(text: string) {
+    if (!dialog) return;
+    const ok = await submit(dialog.indices, dialog.mode === "reject" ? "reject" : "approve", text);
+    if (ok) setDialog(null);
   }
 
   async function undoRow(idx: number, mark: Mark) {
     const decided = mark.own.filter((a) => statusOf(a) !== "pending");
     if (decided.length === 0) return;
-    setBusy(idx);
+    setBusy(true);
     setActionError(null);
     setNotice(null);
     try {
@@ -338,7 +463,7 @@ export function DatasetPreview({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Échec de l’annulation.");
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
@@ -358,7 +483,7 @@ export function DatasetPreview({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Échec de la suppression.");
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
@@ -372,12 +497,14 @@ export function DatasetPreview({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Échec de l’annulation.");
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
   const totalDupRows = dups ? dups.total_to_remove + dups.total_groups : 0;
-  const colCount = columns.length + (highlightOn ? 3 : 2);
+  const withActions = highlightOn && !dupMode;
+  const colCount = columns.length + (highlightOn ? 3 : 2) + (withActions ? 2 : 0);
+  const busyAny = busy !== false;
 
   return (
     <SectionCard
@@ -455,24 +582,75 @@ export function DatasetPreview({
           {loading
             ? "Chargement des lignes…"
             : dupMode
-              ? totalDupRows > 0
-                ? `Affichage de ${rows.length} ligne(s) sur ${totalDupRows}${
-                    totalDupRows > rows.length ? ` (limité aux ${MAX_ROWS} premières)` : ""
-                  }, groupe par groupe.`
-                : ""
+              ? `Affichage de ${rows.length} ligne(s) sur ${totalDupRows}${
+                  totalDupRows > rows.length ? ` (limité aux ${MAX_ROWS} premières)` : ""
+                }, groupe par groupe.`
               : `Affichage de ${rows.length} ligne(s) sur ${affected.length}${
                   affected.length > MAX_ROWS ? ` (limité aux ${MAX_ROWS} premières)` : ""
                 }.`}
         </p>
       ) : null}
       {fetchError ? <p className="text-body-sm text-danger">{fetchError}</p> : null}
+
+      {/* Barre d'actions groupées */}
+      {withActions && actionable.length > 0 ? (
+        <div
+          role="toolbar"
+          aria-label="Actions sur les lignes sélectionnées"
+          className="flex min-h-12 flex-wrap items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-lowest px-3 py-2"
+        >
+          <label className="flex items-center gap-2 text-body-sm text-on-surface">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-[#0b2e6b]"
+              checked={allPicked}
+              onChange={() => setPicked(allPicked ? new Set() : new Set(actionable))}
+            />
+            Tout sélectionner (les lignes affichées)
+          </label>
+          {selection.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-body-sm text-on-surface">
+              <strong className="tabular-nums">{selection.length} ligne(s) sélectionnée(s)</strong>
+              <span aria-hidden="true">—</span>
+              <button type="button" className={smallPrimary} disabled={busyAny} onClick={() => validate(selection)}>
+                <Icon name="check" className="h-4 w-4" />
+                Valider
+              </button>
+              <button
+                type="button"
+                className={smallDanger}
+                disabled={busyAny}
+                onClick={() => openDialog("reject", selection)}
+              >
+                <Icon name="x" className="h-4 w-4" />
+                Rejeter
+              </button>
+              <button
+                type="button"
+                className={smallSecondary}
+                disabled={busyAny}
+                onClick={() => void submit(selection, "ignore")}
+              >
+                <Icon name="skipForward" className="h-4 w-4" />
+                Ignorer
+              </button>
+              {busy === true ? <Spinner /> : null}
+            </div>
+          ) : (
+            <span className="text-body-sm text-on-surface-variant">
+              Cochez des lignes pour agir sur plusieurs à la fois.
+            </span>
+          )}
+        </div>
+      ) : null}
+
       {notice ? (
         <p role="status" className="flex items-center gap-2 text-body-sm text-success">
           <Icon name="checkCircle" className="h-4 w-4" />
           {notice}
         </p>
       ) : null}
-      {actionError ? (
+      {actionError && !dialog ? (
         <p role="alert" className="text-body-sm text-danger">
           {actionError}
         </p>
@@ -480,24 +658,37 @@ export function DatasetPreview({
 
       <div className="max-h-[36rem] overflow-auto rounded-tile border border-outline-variant">
         <table className="w-full border-collapse text-left">
-          <thead className="sticky top-0 z-10 border-b border-outline-variant bg-surface-low">
+          <thead className="sticky top-0 z-20 border-b border-outline-variant bg-surface-low">
             <tr>
-              <th scope="col" className="w-10 px-2 py-3">
+              {withActions ? (
+                <th scope="col" className="w-9 px-2 py-2.5">
+                  <span className="sr-only">Sélection</span>
+                </th>
+              ) : null}
+              <th scope="col" className="w-10 px-2 py-2.5">
                 <span className="sr-only">Signalement</span>
               </th>
-              <th scope="col" className="whitespace-nowrap px-3 py-3 text-label-sm uppercase text-on-surface-variant">
+              <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-label-sm uppercase text-on-surface-variant">
                 N°
               </th>
               {highlightOn ? (
-                <th scope="col" className="whitespace-nowrap px-3 py-3 text-label-sm uppercase text-on-surface-variant">
+                <th scope="col" className="whitespace-nowrap px-3 py-2.5 text-label-sm uppercase text-on-surface-variant">
                   Statut
                 </th>
               ) : null}
               {columns.map((col) => (
-                <th key={col} scope="col" className="whitespace-nowrap px-4 py-3 text-label-sm uppercase text-on-surface-variant">
+                <th key={col} scope="col" className="whitespace-nowrap px-4 py-2.5 text-label-sm uppercase text-on-surface-variant">
                   {col}
                 </th>
               ))}
+              {withActions ? (
+                <th
+                  scope="col"
+                  className="sticky right-0 whitespace-nowrap border-l border-outline-variant bg-surface-low px-3 py-2.5 text-label-sm uppercase text-on-surface-variant"
+                >
+                  Actions
+                </th>
+              ) : null}
             </tr>
           </thead>
           <tbody>
@@ -510,34 +701,36 @@ export function DatasetPreview({
                 found ?? (dupRow ? { status: "pending", duplicate: true, cells: new Map(), explanations: [], own: [] } : undefined);
               const style = mark ? STATUS_STYLE[mark.status] : null;
               const flashing = flashRow === idx;
-
-              const pendingOwn = mark ? mark.own.filter((a) => statusOf(a) === "pending") : [];
-              const decidedOwn = mark ? mark.own.filter((a) => statusOf(a) !== "pending") : [];
-              // Colonnes éditables : « missing » = la cellule vide devient un champ ; sinon valeur corrigée optionnelle.
-              const editable = new Map<string, "missing" | "value">();
-              if (!dupMode) {
-                for (const a of pendingOwn) {
-                  if (!a.column_name || !columns.includes(a.column_name)) continue;
-                  if (a.category === "missing" || editable.get(a.column_name) !== "missing") {
-                    editable.set(a.column_name, a.category === "missing" ? "missing" : "value");
-                  }
-                }
-              }
-              const missingEmpty = [...editable.entries()].some(
-                ([col, kind]) => kind === "missing" && !(drafts[draftKey(idx, col)] ?? "").trim(),
-              );
-              const rowBusy = busy === idx;
+              const canAct = withActions && mark ? pendingOf(mark).length > 0 : false;
+              const canUndo = withActions && mark && !canAct ? mark.own.some((a) => statusOf(a) !== "pending") : false;
+              const editable = canAct && mark ? editableOf(mark) : null;
+              const needsValue = canAct && mark ? missingEmpty(idx, mark) : false;
+              // Fond opaque pour la colonne « Actions » collée à droite.
+              const stickyBg = style ? style.row : "bg-surface-lowest";
 
               return (
                 <tr
                   key={idx}
                   id={`dataset-row-${idx}`}
                   title={mark ? mark.explanations.map((t) => shortText(t)).join("\n") || undefined : undefined}
-                  className={`border-t border-outline-variant align-top transition-colors duration-300 ${
+                  className={`border-t border-outline-variant transition-colors duration-300 ${
                     style ? style.row : "hover:bg-surface-low"
                   } ${flashing ? "outline outline-2 outline-cta animate-pulse" : ""}`}
                 >
-                  <td className={`border-l-[3px] px-2 py-2.5 ${style ? style.edge : "border-l-transparent"}`}>
+                  {withActions ? (
+                    <td className="px-2 py-1.5">
+                      {canAct ? (
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-[#0b2e6b]"
+                          checked={picked.has(idx)}
+                          onChange={() => togglePick(idx)}
+                          aria-label={`Sélectionner la ligne ${idx + 1}`}
+                        />
+                      ) : null}
+                    </td>
+                  ) : null}
+                  <td className={`border-l-[3px] px-2 py-1.5 ${style ? style.edge : "border-l-transparent"}`}>
                     {dupRow ? (
                       dupRow.is_first ? (
                         <span className="inline-flex whitespace-nowrap rounded-full bg-success-container px-1.5 py-0.5 text-label-sm text-on-success-container">
@@ -564,97 +757,23 @@ export function DatasetPreview({
                       )
                     ) : null}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5 font-mono text-mono-sm tabular-nums text-on-surface-variant">
+                  <td className="whitespace-nowrap px-3 py-1.5 font-mono text-mono-sm tabular-nums text-on-surface-variant">
                     {idx + 1}
                   </td>
                   {highlightOn ? (
-                    <td className="px-3 py-2">
-                      {mark ? (
-                        <div className="flex min-w-44 flex-col items-start gap-2">
-                          <Badge tone={STATUS_STYLE[mark.status].tone}>{STATUS_STYLE[mark.status].label}</Badge>
-                          {!dupMode && pendingOwn.length > 0 ? (
-                            rejecting === idx ? (
-                              <div className="flex flex-col gap-1.5">
-                                <input
-                                  autoFocus
-                                  value={rejectText}
-                                  onChange={(e) => setRejectText(e.target.value)}
-                                  placeholder="Justification (obligatoire)"
-                                  aria-label={`Justification du rejet, ligne ${idx + 1}`}
-                                  className={smallInput}
-                                />
-                                <div className="flex gap-1.5">
-                                  <button
-                                    type="button"
-                                    className={smallDanger}
-                                    disabled={rowBusy || !rejectText.trim()}
-                                    onClick={() => decide(idx, mark, "reject", rejectText.trim())}
-                                  >
-                                    Confirmer le rejet
-                                  </button>
-                                  <button type="button" className={smallSecondary} onClick={() => setRejecting(null)}>
-                                    Annuler
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="flex flex-wrap gap-1.5">
-                                <button
-                                  type="button"
-                                  className={smallPrimary}
-                                  disabled={rowBusy || missingEmpty}
-                                  title={missingEmpty ? "Saisissez d’abord la valeur manquante" : undefined}
-                                  onClick={() => decide(idx, mark, "approve")}
-                                >
-                                  Valider
-                                </button>
-                                <button
-                                  type="button"
-                                  className={smallDanger}
-                                  disabled={rowBusy}
-                                  onClick={() => {
-                                    setRejecting(idx);
-                                    setRejectText("");
-                                  }}
-                                >
-                                  Rejeter
-                                </button>
-                                <button
-                                  type="button"
-                                  className={smallSecondary}
-                                  disabled={rowBusy}
-                                  onClick={() => decide(idx, mark, "ignore")}
-                                >
-                                  Ignorer
-                                </button>
-                              </div>
-                            )
-                          ) : null}
-                          {!dupMode && pendingOwn.length === 0 && decidedOwn.length > 0 ? (
-                            <button
-                              type="button"
-                              className={smallSecondary}
-                              disabled={rowBusy}
-                              onClick={() => undoRow(idx, mark)}
-                            >
-                              <Icon name="rotateCcw" className="h-3.5 w-3.5" />
-                              Annuler la décision
-                            </button>
-                          ) : null}
-                          {rowBusy ? <Spinner /> : null}
-                        </div>
-                      ) : null}
+                    <td className="whitespace-nowrap px-3 py-1.5">
+                      {mark ? <Badge tone={STATUS_STYLE[mark.status].tone}>{STATUS_STYLE[mark.status].label}</Badge> : null}
                     </td>
                   ) : null}
                   {columns.map((col) => {
                     const value = values[col];
                     const cellStatus = mark?.cells.get(col);
-                    const kind = editable.get(col);
+                    const kind = editable?.get(col);
                     const key = draftKey(idx, col);
                     return (
                       <td
                         key={col}
-                        className={`whitespace-nowrap px-4 py-2.5 text-body-sm tabular-nums text-on-surface ${
+                        className={`whitespace-nowrap px-4 py-1.5 text-body-sm tabular-nums text-on-surface ${
                           cellStatus ? STATUS_STYLE[cellStatus].cell : ""
                         }`}
                       >
@@ -664,10 +783,10 @@ export function DatasetPreview({
                             onChange={(e) => setDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
                             placeholder="Valeur manquante"
                             aria-label={`Valeur manquante, ligne ${idx + 1}, colonne ${col}`}
-                            className={smallInput}
+                            className={`${smallInput} w-32 font-normal`}
                           />
                         ) : (
-                          <>
+                          <span className="inline-flex items-center gap-2">
                             {value == null ? (
                               <span className="font-mono text-mono-sm text-danger">manquant</span>
                             ) : (
@@ -678,15 +797,64 @@ export function DatasetPreview({
                                 value={drafts[key] ?? ""}
                                 onChange={(e) => setDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
                                 placeholder="Valeur corrigée"
-                                aria-label={`Valeur corrigée (optionnelle), ligne ${idx + 1}, colonne ${col}`}
-                                className={`${smallInput} mt-1.5 block font-normal`}
+                                aria-label={`Valeur corrigée (facultative), ligne ${idx + 1}, colonne ${col}`}
+                                className={`${smallInput} w-28 font-normal`}
                               />
                             ) : null}
-                          </>
+                          </span>
                         )}
                       </td>
                     );
                   })}
+                  {withActions ? (
+                    <td className={`sticky right-0 border-l border-outline-variant px-2 py-1.5 ${stickyBg}`}>
+                      {canAct && mark ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            className={`${ICON_BTN} bg-primary text-on-primary hover:opacity-90`}
+                            disabled={busyAny || needsValue}
+                            title={needsValue ? "Saisissez d’abord la valeur manquante" : `Valider la ligne ${idx + 1}`}
+                            aria-label={`Valider la ligne ${idx + 1}`}
+                            onClick={() => validate([idx])}
+                          >
+                            <Icon name="check" className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            className={`${ICON_BTN} border border-danger/30 bg-danger-container text-on-danger-container hover:opacity-90`}
+                            disabled={busyAny}
+                            title={`Rejeter la ligne ${idx + 1} (faux positif)`}
+                            aria-label={`Rejeter la ligne ${idx + 1}`}
+                            onClick={() => openDialog("reject", [idx])}
+                          >
+                            <Icon name="x" className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            className={`${ICON_BTN} border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container`}
+                            disabled={busyAny}
+                            title={`Ignorer la ligne ${idx + 1}`}
+                            aria-label={`Ignorer la ligne ${idx + 1}`}
+                            onClick={() => void submit([idx], "ignore")}
+                          >
+                            <Icon name="skipForward" className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ) : canUndo && mark ? (
+                        <button
+                          type="button"
+                          className={`${ICON_BTN} border border-outline-variant bg-surface-lowest text-on-surface-variant hover:bg-surface-container`}
+                          disabled={busyAny}
+                          title={`Annuler la décision (ligne ${idx + 1})`}
+                          aria-label={`Annuler la décision, ligne ${idx + 1}`}
+                          onClick={() => undoRow(idx, mark)}
+                        >
+                          <Icon name="rotateCcw" className="h-4 w-4" />
+                        </button>
+                      ) : null}
+                    </td>
+                  ) : null}
                 </tr>
               );
             })}
@@ -706,19 +874,14 @@ export function DatasetPreview({
           <button
             type="button"
             className={mediumDanger}
-            disabled={dups.total_to_remove === 0 || busy === "dedupe"}
+            disabled={dups.total_to_remove === 0 || busyAny}
             onClick={dedupe}
           >
             <Icon name="copyMinus" className="h-4 w-4" />
             {dups.total_to_remove > 0 ? `Supprimer les doublons (${dups.total_to_remove})` : "Aucun doublon"}
           </button>
           {dups.can_undo ? (
-            <button
-              type="button"
-              className={mediumSecondary}
-              disabled={busy === "dedupe"}
-              onClick={undoDedupe}
-            >
+            <button type="button" className={mediumSecondary} disabled={busyAny} onClick={undoDedupe}>
               <Icon name="rotateCcw" className="h-4 w-4" />
               Annuler la suppression
             </button>
@@ -732,14 +895,27 @@ export function DatasetPreview({
           Lignes lues dans la copie de travail corrigée — l’original n’est jamais modifié (SHA-256).
           {highlightOn ? " Survolez une ligne en évidence pour voir l’anomalie." : ""}
         </p>
-        <a
-          href={workingCopyDownloadUrl(analysisId)}
-          className={`${mediumSecondary} shrink-0`}
-        >
+        <a href={workingCopyDownloadUrl(analysisId)} className={`${mediumSecondary} shrink-0`}>
           <Icon name="fileDown" className="h-4 w-4" />
           Télécharger le fichier corrigé
         </a>
       </div>
+
+      {dialog ? (
+        <JustificationDialog
+          key={`${dialog.mode}-${dialog.indices.join(",")}`}
+          mode={dialog.mode}
+          title={dialog.title}
+          description={dialog.description}
+          busy={busy === true}
+          error={dialogError}
+          onCancel={() => {
+            setDialog(null);
+            setDialogError(null);
+          }}
+          onConfirm={confirmDialog}
+        />
+      ) : null}
     </SectionCard>
   );
 }

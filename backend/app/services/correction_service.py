@@ -31,6 +31,7 @@ class CorrectionService:
         corrected_value: str | None = None,
         decided_by: str = "agent_humain",
         apply_to_column: bool = False,
+        commit: bool = True,
     ) -> tuple[Decision, int]:
         """Record a human decision.
 
@@ -83,10 +84,28 @@ class CorrectionService:
             if primary is None:
                 primary = row
 
-        self.db.commit()
         assert primary is not None
-        self.db.refresh(primary)
+        if commit:
+            self.db.commit()
+            self.db.refresh(primary)
         return primary, max(0, len(targets) - 1)
+
+    def record_decisions(self, analysis_id: str, items: list[dict]) -> int:
+        """Plusieurs décisions en une seule transaction (sélection de lignes dans le tableau).
+
+        Tout ou rien : si une décision est refusée (ex. rejet sans justification), aucune
+        n'est enregistrée.
+        """
+        total = 0
+        try:
+            for item in items:
+                _, cascaded = self.record_decision(analysis_id=analysis_id, commit=False, **item)
+                total += 1 + cascaded
+        except Exception:
+            self.db.rollback()
+            raise
+        self.db.commit()
+        return total
 
     def _targets_for_decision(self, anomaly: Anomaly, *, cascade: bool) -> list[Anomaly]:
         if not cascade or not anomaly.column_name:

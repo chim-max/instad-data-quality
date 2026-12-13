@@ -172,6 +172,12 @@ class DecisionCreate(BaseModel):
     apply_to_column: bool = False
 
 
+class DecisionBatch(BaseModel):
+    """Décisions groupées (actions sur plusieurs lignes du tableau), 500 au plus."""
+
+    decisions: list[DecisionCreate] = Field(min_length=1, max_length=500)
+
+
 class DecisionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

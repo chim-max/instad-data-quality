@@ -274,6 +274,28 @@ export async function createDecision(
   return handle(res);
 }
 
+export interface DecisionInput {
+  anomaly_id: string;
+  decision: "approve" | "ignore" | "reject";
+  comment?: string;
+  corrected_value?: string;
+  decided_by?: string;
+  apply_to_column?: boolean;
+}
+
+/** Plusieurs décisions en une seule transaction (tout ou rien). */
+export async function createDecisions(
+  analysisId: string,
+  decisions: DecisionInput[],
+): Promise<{ recorded: number; message: string }> {
+  const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decisions }),
+  });
+  return handle(res);
+}
+
 /** « Annuler la décision » : l'anomalie repasse en attente. */
 export async function undoDecision(analysisId: string, anomalyId: string): Promise<{ status: string }> {
   const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions/${anomalyId}`, { method: "DELETE" });

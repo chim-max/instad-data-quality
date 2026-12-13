@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { DatasetPreview } from "@/components/DatasetPreview";
+import { JustificationDialog } from "@/components/JustificationDialog";
 import { Icon } from "@/components/icons";
 import {
   Badge,
@@ -75,11 +76,16 @@ export default function AnalysisDetailPage() {
   const [justification, setJustification] = useState("");
   const [correctedValue, setCorrectedValue] = useState("");
   const [applyToColumn, setApplyToColumn] = useState(true);
-  // Retour visible DANS la carte concernée (et non en haut de la section, hors écran).
-  const [cardMsg, setCardMsg] = useState<{ id: string; text: string } | null>(null);
+  // Retour toujours visible (bandeau fixe en bas d'écran) : la carte peut disparaître
+  // de la liste une fois traitée.
+  const [toast, setToast] = useState<{ text: string; tone: "success" | "error" } | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
   const [savingDecision, setSavingDecision] = useState(false);
-  const justificationRef = useRef<HTMLTextAreaElement | null>(null);
+  /** Fenêtre « Rejeter » de la section F (justification obligatoire). */
+  const [rejectOpen, setRejectOpen] = useState(false);
+  /** Anomalies approuvées / rejetées masquées par défaut ; les ignorées restent visibles. */
+  const [showResolved, setShowResolved] = useState(false);
   /** Incrémenté après chaque décision / correction : la section E relit les lignes corrigées. */
   const [dataVersion, setDataVersion] = useState(0);
 
@@ -116,9 +122,16 @@ export default function AnalysisDetailPage() {
   useEffect(
     () => () => {
       if (flashTimer.current) clearTimeout(flashTimer.current);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
     },
     [],
   );
+
+  function showToast(text: string, tone: "success" | "error" = "success") {
+    setToast({ text, tone });
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 5000);
+  }
 
   /** Clic sur une carte de la section F : défile jusqu'à la ligne du tableau et la fait clignoter. */
   function jumpToRow(event: React.MouseEvent, anomaly: Anomaly) {
@@ -175,7 +188,6 @@ export default function AnalysisDetailPage() {
     setValidateId((prev) => (prev === anomalyId ? null : anomalyId));
     setJustification("");
     setCorrectedValue("");
-    setCardMsg(null);
     setPanelError(null);
     setApplyToColumn(
       Boolean(
@@ -186,34 +198,36 @@ export default function AnalysisDetailPage() {
     );
   }
 
-  async function submitDecision(decision: "approve" | "ignore" | "reject") {
+  async function submitDecision(decision: "approve" | "ignore" | "reject", rejectText?: string) {
     if (!id || !validateId) return;
-    // Rejeter = faux positif : justification obligatoire. Approuver / Ignorer : facultative.
-    if (decision === "reject" && !justification.trim()) {
-      setPanelError("Indiquez une justification pour rejeter (faux positif).");
-      justificationRef.current?.focus({ preventScroll: true });
-      justificationRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    // Rejeter = faux positif : justification obligatoire, saisie dans une fenêtre dédiée.
+    if (decision === "reject" && rejectText === undefined) {
+      setPanelError(null);
+      setRejectOpen(true);
       return;
     }
     const anomalyId = validateId;
+    const comment = decision === "reject" ? rejectText : justification.trim();
     setSavingDecision(true);
     setPanelError(null);
     try {
       const result = await createDecision(id, {
         anomaly_id: anomalyId,
         decision,
-        comment: justification.trim() || undefined,
+        comment: comment || undefined,
         corrected_value: decision === "approve" ? correctedValue || undefined : undefined,
         decided_by: "agent_humain",
         apply_to_column: applyToColumn,
       });
+      setRejectOpen(false);
       await refreshStatuses();
       const extra =
         (result.cascaded_count ?? 0) > 0
           ? ` (+ ${result.cascaded_count} sur la même colonne)`
           : "";
       const label = decision === "approve" ? "Approuvé" : decision === "reject" ? "Rejeté" : "Ignoré";
-      setCardMsg({ id: anomalyId, text: `Décision « ${label} » enregistrée${extra}.` });
+      const hidden = decision !== "ignore" && !showResolved ? " L’anomalie est masquée (voir « Afficher les anomalies traitées »)." : "";
+      showToast(`Décision « ${label} » enregistrée${extra}.${hidden}`);
       setValidateId(null);
       setJustification("");
       setCorrectedValue("");
@@ -227,13 +241,12 @@ export default function AnalysisDetailPage() {
   async function cancelDecision(anomalyId: string) {
     if (!id) return;
     setSavingDecision(true);
-    setCardMsg(null);
     try {
       await undoDecision(id, anomalyId);
       await refreshStatuses();
-      setCardMsg({ id: anomalyId, text: "Décision annulée : l’anomalie est de nouveau en attente." });
+      showToast("Décision annulée : l’anomalie est de nouveau en attente.");
     } catch (err) {
-      setCardMsg({ id: anomalyId, text: err instanceof Error ? err.message : "Échec de l’annulation." });
+      showToast(err instanceof Error ? err.message : "Échec de l’annulation.", "error");
     } finally {
       setSavingDecision(false);
     }
@@ -274,9 +287,20 @@ export default function AnalysisDetailPage() {
     return Object.values(analysis.profile.missing_by_column).filter((n) => n > 0).length;
   }, [analysis]);
 
+  // Anomalies traitées (approuvées / rejetées) : masquées sauf si l'utilisateur les demande.
+  const isResolved = (a: Anomaly) => {
+    const s = statusById.get(a.id) ?? a.status ?? "pending";
+    return s === "approved" || s === "rejected";
+  };
+  const hiddenResolved = showResolved ? 0 : anomalies.filter(isResolved).length;
+
   const visibleAnomalies = useMemo(() => {
     const term = search.trim().toLowerCase();
     return anomalies.filter((a) => {
+      if (!showResolved) {
+        const s = statusById.get(a.id) ?? a.status ?? "pending";
+        if (s === "approved" || s === "rejected") return false;
+      }
       if (severity !== "all" && a.severity !== severity) return false;
       if (!term) return true;
       const haystack = [
@@ -290,7 +314,7 @@ export default function AnalysisDetailPage() {
         .toLowerCase();
       return haystack.includes(term);
     });
-  }, [anomalies, severity, search]);
+  }, [anomalies, severity, search, showResolved, statusById]);
 
   const fileType = analysis
     ? analysis.source_format === "sav" || analysis.original_filename.toLowerCase().endsWith(".sav")
@@ -570,7 +594,8 @@ export default function AnalysisDetailPage() {
               <div className="flex flex-col gap-1">
                 <h2 className="text-headline text-primary">F. Liste des anomalies</h2>
                 <p className="text-body tabular-nums text-on-surface-variant">
-                  {visibleAnomalies.length} anomalie(s) affichée(s) · prêtes pour validation humaine
+                  {visibleAnomalies.length} anomalie(s) affichée(s)
+                  {hiddenResolved > 0 ? ` · ${hiddenResolved} traitée(s) masquée(s)` : " · prêtes pour validation humaine"}
                 </p>
               </div>
               <div className="w-full sm:w-64">
@@ -609,6 +634,15 @@ export default function AnalysisDetailPage() {
                   className={`${inputClass} h-10 pl-10`}
                 />
               </div>
+              <label className="flex items-center gap-2 text-body-sm text-on-surface">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-[#0b2e6b]"
+                  checked={showResolved}
+                  onChange={(e) => setShowResolved(e.target.checked)}
+                />
+                Afficher les anomalies traitées
+              </label>
               <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrer par sévérité">
                 <button type="button" onClick={() => setSeverity("all")} className={`${chipBase} ${severity === "all" ? chipOn : chipOff}`}>
                   Toutes
@@ -723,19 +757,11 @@ export default function AnalysisDetailPage() {
                       </div>
                     </footer>
 
-                    {cardMsg?.id === anomaly.id ? (
-                      <p role="status" className="flex items-center gap-2 text-body-sm text-success">
-                        <Icon name="checkCircle" className="h-4 w-4" />
-                        {cardMsg.text}
-                      </p>
-                    ) : null}
-
                     {panelOpen && !alreadyDecided ? (
                       <div className="flex flex-col gap-4 rounded-tile border border-outline-variant bg-surface-low p-4">
                         <div>
-                          <label className={fieldLabel}>Justification (obligatoire pour Rejeter)</label>
+                          <label className={fieldLabel}>Commentaire (facultatif — repris si vous rejetez)</label>
                           <textarea
-                            ref={justificationRef}
                             value={justification}
                             onChange={(e) => {
                               setJustification(e.target.value);
@@ -835,6 +861,48 @@ export default function AnalysisDetailPage() {
           </section>
         </div>
       </div>
+
+      {rejectOpen && validateId ? (
+        <JustificationDialog
+          mode="reject"
+          title={`Rejeter l’anomalie — ${rejectTitle(anomalies.find((a) => a.id === validateId))}`}
+          description="Rejeter signifie que ce n’est pas une erreur (faux positif). La justification est conservée dans le journal."
+          initialText={justification}
+          busy={savingDecision}
+          error={panelError}
+          onCancel={() => {
+            setRejectOpen(false);
+            setPanelError(null);
+          }}
+          onConfirm={(text) => submitDecision("reject", text)}
+        />
+      ) : null}
+
+      {toast ? (
+        <div
+          role={toast.tone === "error" ? "alert" : "status"}
+          className={`fixed bottom-6 right-6 z-40 flex max-w-md items-start gap-2 rounded-tile border px-4 py-3 text-body-sm shadow-lg ${
+            toast.tone === "error"
+              ? "border-danger/30 bg-danger-container text-on-danger-container"
+              : "border-success/30 bg-success-container text-on-success-container"
+          }`}
+        >
+          <Icon name={toast.tone === "error" ? "alert" : "checkCircle"} className="mt-0.5 h-4 w-4" />
+          <span>{toast.text}</span>
+        </div>
+      ) : null}
     </AppShell>
   );
+}
+
+/** « ligne N · colonne = valeur » pour le titre de la fenêtre de rejet. */
+function rejectTitle(anomaly?: Anomaly): string {
+  if (!anomaly) return "";
+  const parts: string[] = [];
+  if (anomaly.row_index != null) parts.push(`ligne ${anomaly.row_index + 1}`);
+  if (anomaly.column_name) {
+    const value = anomaly.current_value == null || anomaly.current_value === "" ? "manquant" : anomaly.current_value;
+    parts.push(anomaly.row_index != null ? `${anomaly.column_name} = ${value}` : `colonne ${anomaly.column_name}`);
+  }
+  return parts.join(" · ") || categoryLabel(anomaly.category);
 }
