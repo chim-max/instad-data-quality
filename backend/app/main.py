@@ -8,7 +8,7 @@ import gradio as gr  # NEW
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import analyses, health
+from app.api.routes import analyses, health, preprocessing
 from app.core.config import get_settings
 from app.database.session import init_db
 from app.preprocessing_ui import demo as preprocessing_demo  # NEW
@@ -43,6 +43,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(health.router, prefix=settings.api_prefix)
     app.include_router(analyses.router, prefix=settings.api_prefix)
+    app.include_router(preprocessing.router, prefix=settings.api_prefix)
     app = gr.mount_gradio_app(app, preprocessing_demo, path="/preprocessing")  # NEW
     return app
 

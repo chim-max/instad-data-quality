@@ -219,4 +219,86 @@ export function correctedDownloadUrl(id: string): string {
   return `${API_URL}/analyses/${id}/corrections/download`;
 }
 
+// ---------------------------------------------------------------------------
+// Prétraitement (étape avant l'analyse) — miroir du schéma backend `StepResult`
+// ---------------------------------------------------------------------------
+
+export interface PreprocessingStep {
+  session_id: string;
+  filename: string;
+  step: string;
+  message: string;
+  rows: number;
+  columns: number;
+  rows_before?: number | null;
+  rows_after?: number | null;
+  table_columns: string[];
+  table: Record<string, unknown>[];
+}
+
+export type PreprocessingAction =
+  | "size"
+  | "duplicates"
+  | "remove_duplicates"
+  | "missing"
+  | "remove_missing"
+  | "clean_html"
+  | "dates"
+  | "reset";
+
+// Méthode HTTP et chemin de chaque action (relatifs à /preprocessing/{id})
+const PREPROCESSING_ROUTES: Record<PreprocessingAction, { method: "GET" | "POST"; path: string }> = {
+  size: { method: "GET", path: "size" },
+  duplicates: { method: "GET", path: "duplicates" },
+  remove_duplicates: { method: "POST", path: "duplicates/remove" },
+  missing: { method: "GET", path: "missing" },
+  remove_missing: { method: "POST", path: "missing/remove" },
+  clean_html: { method: "POST", path: "html/clean" },
+  dates: { method: "GET", path: "dates" },
+  reset: { method: "POST", path: "reset" },
+};
+
+/** Téléverse le fichier et ouvre une session de prétraitement (l'original n'est jamais modifié). */
+export async function startPreprocessing(file: File): Promise<PreprocessingStep> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_URL}/preprocessing`, { method: "POST", body: form });
+  return handle(res);
+}
+
+/** Exécute une étape de prétraitement sur la session. */
+export async function runPreprocessingStep(
+  sessionId: string,
+  action: PreprocessingAction,
+): Promise<PreprocessingStep> {
+  const route = PREPROCESSING_ROUTES[action];
+  const res = await fetch(`${API_URL}/preprocessing/${sessionId}/${route.path}`, {
+    method: route.method,
+    cache: "no-store",
+  });
+  return handle(res);
+}
+
+/** URL de téléchargement du CSV nettoyé (BOM UTF-8 pour Excel). */
+export function cleanedDownloadUrl(sessionId: string): string {
+  return `${API_URL}/preprocessing/${sessionId}/cleaned?bom=true`;
+}
+
+/** Récupère le CSV nettoyé sous forme de `File`, prêt à être envoyé à `createAnalysis`. */
+export async function fetchCleanedFile(sessionId: string, originalName: string): Promise<File> {
+  const res = await fetch(`${API_URL}/preprocessing/${sessionId}/cleaned`, { cache: "no-store" });
+  if (!res.ok) {
+    let detail = "Impossible de récupérer le fichier nettoyé.";
+    try {
+      detail = (await res.json()).detail || detail;
+    } catch {
+      /* réponse non JSON */
+    }
+    throw new Error(detail);
+  }
+  const blob = await res.blob();
+  const base = originalName.replace(/\.[^.]+$/, "");
+  return new File([blob], `${base}_nettoye.csv`, { type: "text/csv" });
+}
+
 export { API_URL };
