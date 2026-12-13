@@ -22,6 +22,8 @@ class AnomalyOut(BaseModel):
     proposed_action: Literal["correct", "ignore", "verify"] = "verify"
     method: str | None = None
     extra: dict[str, Any] | None = None
+    # Statut de validation humaine (dernière décision enregistrée)
+    status: Literal["pending", "approved", "rejected", "ignored"] = "pending"
 
 
 class ScoreBreakdown(BaseModel):
@@ -115,6 +117,43 @@ class DatasetRowsOut(BaseModel):
     limit: int
     columns: list[str] = Field(default_factory=list)
     rows: list[DatasetRow] = Field(default_factory=list)
+    # Lignes retirées de la copie de travail (doublons supprimés) — jamais renvoyées
+    deleted_rows: int = 0
+
+
+class DuplicateRow(DatasetRow):
+    first_row: int  # première occurrence du groupe (0-based) : ligne à conserver
+    is_first: bool
+
+
+class DuplicatesOut(BaseModel):
+    """Groupes de doublons encore présents dans la copie de travail (affichage plafonné)."""
+
+    total_groups: int
+    total_to_remove: int
+    returned: int
+    limit: int
+    columns: list[str] = Field(default_factory=list)
+    rows: list[DuplicateRow] = Field(default_factory=list)
+    can_undo: bool = False
+
+
+class CorrectionOut(BaseModel):
+    """Entrée du journal des corrections de la copie de travail."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    seq: int
+    anomaly_id: str | None = None
+    kind: str
+    row_index: int | None = None
+    column_name: str | None = None
+    old_value: str | None = None
+    new_value: str | None = None
+    decision: str | None = None
+    justification: str | None = None
+    active: bool
+    created_at: datetime
 
 
 class AnalysisCreateResponse(BaseModel):

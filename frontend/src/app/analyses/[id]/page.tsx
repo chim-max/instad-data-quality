@@ -15,7 +15,6 @@ import {
   ScoreGauge,
   SectionCard,
   SeverityBadge,
-  SuccessBlock,
   btnCta,
   btnDanger,
   btnPrimary,
@@ -31,12 +30,12 @@ import {
 import {
   AnalysisDetail,
   Anomaly,
-  Decision,
+  AnomalyStatus,
   checkIntegrity,
   createDecision,
   getAnalysis,
   getAnomalies,
-  listDecisions,
+  undoDecision,
 } from "@/lib/api";
 import { actionLabel, explainAnomaly } from "@/lib/anomalyExplain";
 
@@ -51,6 +50,13 @@ const SECTIONS = [
 
 type SeverityFilter = "all" | "error" | "to_verify";
 
+/** Badge de statut d'une anomalie après validation humaine. */
+const STATUS_BADGE: Record<Exclude<AnomalyStatus, "pending">, { label: string; tone: "success" | "neutral" | "warning" }> = {
+  approved: { label: "Approuvé", tone: "success" },
+  rejected: { label: "Rejeté", tone: "neutral" },
+  ignored: { label: "Ignoré", tone: "warning" },
+};
+
 function statusNote(status?: string): string | undefined {
   if (!status) return undefined;
   return status === "active" ? undefined : status;
@@ -61,7 +67,6 @@ export default function AnalysisDetailPage() {
   const id = params.id;
   const [analysis, setAnalysis] = useState<AnalysisDetail | null>(null);
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
-  const [decisions, setDecisions] = useState<Decision[]>([]);
   const [integrityOk, setIntegrityOk] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
   const [category, setCategory] = useState("");
@@ -70,8 +75,13 @@ export default function AnalysisDetailPage() {
   const [justification, setJustification] = useState("");
   const [correctedValue, setCorrectedValue] = useState("");
   const [applyToColumn, setApplyToColumn] = useState(true);
-  const [decisionMsg, setDecisionMsg] = useState<string | null>(null);
+  // Retour visible DANS la carte concernée (et non en haut de la section, hors écran).
+  const [cardMsg, setCardMsg] = useState<{ id: string; text: string } | null>(null);
+  const [panelError, setPanelError] = useState<string | null>(null);
   const [savingDecision, setSavingDecision] = useState(false);
+  const justificationRef = useRef<HTMLTextAreaElement | null>(null);
+  /** Incrémenté après chaque décision / correction : la section E relit les lignes corrigées. */
+  const [dataVersion, setDataVersion] = useState(0);
 
   // Affichage uniquement : filtres locaux, détails repliés, section active.
   const [severity, setSeverity] = useState<SeverityFilter>("all");
@@ -91,6 +101,17 @@ export default function AnalysisDetailPage() {
       .then(setAllAnomalies)
       .catch(() => undefined);
   }, [id]);
+
+  /** Recharge les statuts (et donc compteurs, badges, couleurs) après un changement. */
+  async function refreshStatuses() {
+    if (!id) return;
+    try {
+      setAllAnomalies(await getAnomalies(id));
+    } catch {
+      /* les statuts seront rechargés au prochain changement */
+    }
+    setDataVersion((v) => v + 1);
+  }
 
   useEffect(
     () => () => {
@@ -120,28 +141,42 @@ export default function AnalysisDetailPage() {
 
   useEffect(() => {
     if (!id) return;
-    Promise.all([getAnalysis(id), checkIntegrity(id), listDecisions(id)])
-      .then(([detail, integrity, d]) => {
+    Promise.all([getAnalysis(id), checkIntegrity(id)])
+      .then(([detail, integrity]) => {
         setAnalysis(detail);
         setAnomalies(detail.anomalies);
         setIntegrityOk(integrity.original_preserved);
-        setDecisions(d);
       })
       .catch((err: Error) => setError(err.message));
   }, [id]);
 
-  const decidedIds = useMemo(
-    () => new Set(decisions.map((d) => d.anomaly_id).filter(Boolean) as string[]),
-    [decisions],
-  );
+  // Statut courant de chaque anomalie (liste complète rechargée après chaque décision).
+  const statusById = useMemo(() => {
+    const map = new Map<string, AnomalyStatus>();
+    for (const a of analysis?.anomalies ?? []) map.set(a.id, a.status ?? "pending");
+    for (const a of allAnomalies) map.set(a.id, a.status ?? "pending");
+    return map;
+  }, [analysis, allAnomalies]);
+  const statusOf = (a: Anomaly): AnomalyStatus => statusById.get(a.id) ?? a.status ?? "pending";
+
+  // Compteurs de la section D : anomalies restant à traiter.
+  const counters = useMemo(() => {
+    const list = allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? []);
+    const pending = list.filter((a) => (a.status ?? "pending") === "pending");
+    return {
+      pending: pending.length,
+      pendingErrors: pending.filter((a) => a.severity === "error").length,
+      decided: list.length - pending.length,
+    };
+  }, [allAnomalies, analysis]);
 
   function openValidate(anomalyId: string) {
     const anomaly = anomalies.find((a) => a.id === anomalyId);
     setValidateId((prev) => (prev === anomalyId ? null : anomalyId));
     setJustification("");
     setCorrectedValue("");
-    setDecisionMsg(null);
-    setError(null);
+    setCardMsg(null);
+    setPanelError(null);
     setApplyToColumn(
       Boolean(
         anomaly &&
@@ -153,35 +188,52 @@ export default function AnalysisDetailPage() {
 
   async function submitDecision(decision: "approve" | "ignore" | "reject") {
     if (!id || !validateId) return;
-    if (!justification.trim()) {
-      setError(
-        "Indiquez une justification (ex. : GPS retirés lors du protocole d’anonymisation).",
-      );
+    // Rejeter = faux positif : justification obligatoire. Approuver / Ignorer : facultative.
+    if (decision === "reject" && !justification.trim()) {
+      setPanelError("Indiquez une justification pour rejeter (faux positif).");
+      justificationRef.current?.focus({ preventScroll: true });
+      justificationRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
+    const anomalyId = validateId;
     setSavingDecision(true);
-    setError(null);
+    setPanelError(null);
     try {
       const result = await createDecision(id, {
-        anomaly_id: validateId,
+        anomaly_id: anomalyId,
         decision,
-        comment: justification.trim(),
+        comment: justification.trim() || undefined,
         corrected_value: decision === "approve" ? correctedValue || undefined : undefined,
         decided_by: "agent_humain",
         apply_to_column: applyToColumn,
       });
-      const d = await listDecisions(id);
-      setDecisions(d);
+      await refreshStatuses();
       const extra =
         (result.cascaded_count ?? 0) > 0
           ? ` (+ ${result.cascaded_count} sur la même colonne)`
           : "";
-      setDecisionMsg(`Décision enregistrée avec justification${extra}.`);
+      const label = decision === "approve" ? "Approuvé" : decision === "reject" ? "Rejeté" : "Ignoré";
+      setCardMsg({ id: anomalyId, text: `Décision « ${label} » enregistrée${extra}.` });
       setValidateId(null);
       setJustification("");
       setCorrectedValue("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Échec de la décision.");
+      setPanelError(err instanceof Error ? err.message : "Échec de la décision.");
+    } finally {
+      setSavingDecision(false);
+    }
+  }
+
+  async function cancelDecision(anomalyId: string) {
+    if (!id) return;
+    setSavingDecision(true);
+    setCardMsg(null);
+    try {
+      await undoDecision(id, anomalyId);
+      await refreshStatuses();
+      setCardMsg({ id: anomalyId, text: "Décision annulée : l’anomalie est de nouveau en attente." });
+    } catch (err) {
+      setCardMsg({ id: anomalyId, text: err instanceof Error ? err.message : "Échec de l’annulation." });
     } finally {
       setSavingDecision(false);
     }
@@ -332,8 +384,11 @@ export default function AnalysisDetailPage() {
                     <span>{s.label}</span>
                   </span>
                   {s.id === "section-f" ? (
-                    <span className="rounded-full bg-danger-container px-2 py-0.5 text-label-sm tabular-nums text-on-danger-container">
-                      {analysis.anomaly_count}
+                    <span
+                      className="rounded-full bg-danger-container px-2 py-0.5 text-label-sm tabular-nums text-on-danger-container"
+                      title="Anomalies en attente de décision"
+                    >
+                      {counters.pending}
                     </span>
                   ) : null}
                 </a>
@@ -478,13 +533,21 @@ export default function AnalysisDetailPage() {
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
-                <p className="text-body text-on-surface">Anomalies listées</p>
-                <span className="text-label tabular-nums text-primary">{analysis.anomaly_count}</span>
+                <div>
+                  <p className="text-body text-on-surface">Anomalies listées</p>
+                  <p className="text-body-sm tabular-nums text-on-surface-variant">
+                    {counters.decided} traitée(s) sur {analysis.anomaly_count}
+                  </p>
+                </div>
+                <span className="text-label tabular-nums text-primary">{counters.pending} en attente</span>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
-                <p className="text-body text-on-surface">Erreurs certaines</p>
-                <span className={`text-label tabular-nums ${analysis.error_count > 0 ? "text-danger" : "text-success"}`}>
-                  {analysis.error_count}
+                <div>
+                  <p className="text-body text-on-surface">Erreurs certaines</p>
+                  <p className="text-body-sm tabular-nums text-on-surface-variant">sur {analysis.error_count} au total</p>
+                </div>
+                <span className={`text-label tabular-nums ${counters.pendingErrors > 0 ? "text-danger" : "text-success"}`}>
+                  {counters.pendingErrors} en attente
                 </span>
               </div>
             </div>
@@ -497,6 +560,8 @@ export default function AnalysisDetailPage() {
             preview={analysis.preview}
             anomalies={allAnomalies.length > 0 ? allAnomalies : analysis.anomalies}
             flashRow={flashRow}
+            dataVersion={dataVersion}
+            onChanged={refreshStatuses}
           />
 
           {/* F. Liste anomalies */}
@@ -563,14 +628,14 @@ export default function AnalysisDetailPage() {
               </div>
             </div>
 
-            {decisionMsg ? <SuccessBlock message={decisionMsg} /> : null}
             {jumpNote ? <InfoBlock>{jumpNote}</InfoBlock> : null}
             {error ? <ErrorBlock message={error} /> : null}
 
             <div className="flex flex-col gap-6">
               {visibleAnomalies.map((anomaly) => {
                 const brief = explainAnomaly(anomaly);
-                const alreadyDecided = decidedIds.has(anomaly.id);
+                const status = statusOf(anomaly);
+                const alreadyDecided = status !== "pending";
                 const panelOpen = validateId === anomaly.id;
                 const detailsOpen = !collapsed.has(anomaly.id);
                 const meta = [
@@ -595,7 +660,9 @@ export default function AnalysisDetailPage() {
                         <Badge tone="info">{categoryLabel(anomaly.category)}</Badge>
                         <SeverityBadge severity={anomaly.severity} />
                         <Badge tone="neutral">{actionLabel(anomaly.proposed_action)}</Badge>
-                        {alreadyDecided ? <Badge tone="success">déjà validé</Badge> : null}
+                        {status !== "pending" ? (
+                          <Badge tone={STATUS_BADGE[status].tone}>{STATUS_BADGE[status].label}</Badge>
+                        ) : null}
                         {anomaly.row_index == null && anomaly.column_name ? (
                           <Badge tone="warning">colonne entière</Badge>
                         ) : null}
@@ -639,24 +706,51 @@ export default function AnalysisDetailPage() {
                           <button type="button" onClick={() => openValidate(anomaly.id)} className={btnPrimary}>
                             {panelOpen ? "Fermer" : "Valider"}
                           </button>
-                        ) : null}
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={savingDecision}
+                            onClick={() => cancelDecision(anomaly.id)}
+                            className={btnSecondary}
+                          >
+                            <Icon name="rotateCcw" className="h-4 w-4" />
+                            Annuler la décision
+                          </button>
+                        )}
                         <Link href={`/validation?analysisId=${id}&anomalyId=${anomaly.id}`} className={btnSecondary}>
                           Ouvrir dans Validation
                         </Link>
                       </div>
                     </footer>
 
+                    {cardMsg?.id === anomaly.id ? (
+                      <p role="status" className="flex items-center gap-2 text-body-sm text-success">
+                        <Icon name="checkCircle" className="h-4 w-4" />
+                        {cardMsg.text}
+                      </p>
+                    ) : null}
+
                     {panelOpen && !alreadyDecided ? (
                       <div className="flex flex-col gap-4 rounded-tile border border-outline-variant bg-surface-low p-4">
                         <div>
-                          <label className={fieldLabel}>Justification (obligatoire)</label>
+                          <label className={fieldLabel}>Justification (obligatoire pour Rejeter)</label>
                           <textarea
+                            ref={justificationRef}
                             value={justification}
-                            onChange={(e) => setJustification(e.target.value)}
+                            onChange={(e) => {
+                              setJustification(e.target.value);
+                              if (panelError) setPanelError(null);
+                            }}
+                            aria-invalid={panelError ? true : undefined}
                             rows={3}
                             placeholder='Ex. : « GPS_LON et GPS_LAT ont été retirés lors de la soumission du protocole d’anonymisation, donc valider. »'
-                            className={inputClass}
+                            className={`${inputClass} ${panelError ? "border-danger ring-1 ring-danger" : ""}`}
                           />
+                          {panelError ? (
+                            <p role="alert" className="mt-1 text-body-sm text-danger">
+                              {panelError}
+                            </p>
+                          ) : null}
                         </div>
                         <div className="max-w-md">
                           <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
@@ -705,6 +799,7 @@ export default function AnalysisDetailPage() {
                           >
                             Ignorer
                           </button>
+                          {savingDecision ? <span className="self-center text-body-sm text-on-surface-variant">Enregistrement…</span> : null}
                         </div>
                       </div>
                     ) : null}

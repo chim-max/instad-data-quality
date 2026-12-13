@@ -1,0 +1,210 @@
+"""Décisions (approuver / rejeter / ignorer / annuler), corrections de la copie de travail,
+suppression des doublons et export — l'original n'est jamais modifié (SHA-256)."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from app.core.security import sha256_file
+
+
+def _create(client, sample_csv) -> dict:
+    with sample_csv.open("rb") as handle:
+        response = client.post(
+            "/api/v1/analyses",
+            files={"file": ("mini_collecte.csv", handle, "text/csv")},
+            data={"id_column": "identifiant"},
+        )
+    assert response.status_code == 201, response.text
+    return response.json()["analysis"]
+
+
+def _anomalies(client, analysis_id: str) -> list[dict]:
+    response = client.get(f"/api/v1/analyses/{analysis_id}/anomalies")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _status(client, analysis_id: str, anomaly_id: str) -> str:
+    return next(a["status"] for a in _anomalies(client, analysis_id) if a["id"] == anomaly_id)
+
+
+def _decide(client, analysis_id: str, anomaly_id: str, decision: str, **extra):
+    return client.post(
+        f"/api/v1/analyses/{analysis_id}/decisions",
+        json={"anomaly_id": anomaly_id, "decision": decision, **extra},
+    )
+
+
+def _row(client, analysis_id: str, index: int) -> dict | None:
+    body = client.get(f"/api/v1/analyses/{analysis_id}/rows", params={"indices": str(index)}).json()
+    return body["rows"][0]["values"] if body["rows"] else None
+
+
+def _row_level(anomalies: list[dict], category: str) -> list[dict]:
+    return [a for a in anomalies if a["category"] == category and a["row_index"] is not None]
+
+
+def test_new_anomalies_are_pending(client, sample_csv):
+    analysis = _create(client, sample_csv)
+    assert analysis["anomalies"]
+    assert {a["status"] for a in analysis["anomalies"]} == {"pending"}
+
+
+@pytest.mark.parametrize(
+    ("decision", "comment", "expected"),
+    [
+        ("approve", None, "approved"),
+        ("reject", "Faux positif : valeur vérifiée sur le questionnaire papier.", "rejected"),
+        ("ignore", None, "ignored"),
+    ],
+)
+def test_each_decision_sets_status(client, sample_csv, decision, comment, expected):
+    analysis = _create(client, sample_csv)
+    target = _row_level(analysis["anomalies"], "duplicate")[0]
+    payload = {"comment": comment} if comment else {}
+    response = _decide(client, analysis["id"], target["id"], decision, **payload)
+    assert response.status_code == 201, response.text
+    assert response.json()["decision"] == decision
+    assert _status(client, analysis["id"], target["id"]) == expected
+    # Le statut est aussi renvoyé par l'endpoint de l'analyse
+    detail = client.get(f"/api/v1/analyses/{analysis['id']}").json()
+    assert next(a for a in detail["anomalies"] if a["id"] == target["id"])["status"] == expected
+
+
+def test_reject_requires_justification_but_ignore_does_not(client, sample_csv):
+    analysis = _create(client, sample_csv)
+    first, second = _row_level(analysis["anomalies"], "duplicate")[:2]
+    refused = _decide(client, analysis["id"], first["id"], "reject", comment="   ")
+    assert refused.status_code == 400
+    assert "justification" in refused.json()["detail"].lower()
+    assert _status(client, analysis["id"], first["id"]) == "pending"
+    assert _decide(client, analysis["id"], second["id"], "ignore").status_code == 201
+
+
+def test_undo_decision_returns_to_pending(client, sample_csv):
+    analysis = _create(client, sample_csv)
+    target = _row_level(analysis["anomalies"], "duplicate")[0]
+    url = f"/api/v1/analyses/{analysis['id']}/decisions/{target['id']}"
+    assert client.delete(url).status_code == 400  # rien à annuler
+    _decide(client, analysis["id"], target["id"], "ignore")
+    assert client.delete(url).status_code == 200
+    assert _status(client, analysis["id"], target["id"]) == "pending"
+    # L'historique est conservé (décision + annulation)
+    history = client.get(f"/api/v1/analyses/{analysis['id']}/decisions").json()
+    assert [d["decision"] for d in history if d["anomaly_id"] == target["id"]] == ["ignore", "pending"]
+
+
+def test_inline_correction_updates_working_copy_and_log(client, sample_csv, tmp_data_dirs):
+    analysis = _create(client, sample_csv)
+    missing = next(
+        a for a in _row_level(analysis["anomalies"], "missing") if a["column_name"] == "region"
+    )
+    row_index = missing["row_index"]
+    assert _row(client, analysis["id"], row_index)["region"] is None
+
+    response = _decide(
+        client, analysis["id"], missing["id"], "approve", corrected_value="Tadjourah", comment="Vu sur le terrain"
+    )
+    assert response.status_code == 201, response.text
+    assert _row(client, analysis["id"], row_index)["region"] == "Tadjourah"
+
+    log = client.get(f"/api/v1/analyses/{analysis['id']}/corrections/log").json()
+    entry = next(e for e in log if e["anomaly_id"] == missing["id"])
+    assert entry["kind"] == "cell"
+    assert (entry["row_index"], entry["column_name"]) == (row_index, "region")
+    assert (entry["old_value"], entry["new_value"]) == (None, "Tadjourah")
+    assert entry["decision"] == "approve" and entry["justification"] == "Vu sur le terrain"
+    assert entry["created_at"]
+
+    # Annuler la décision retire la correction de la copie de travail
+    client.delete(f"/api/v1/analyses/{analysis['id']}/decisions/{missing['id']}")
+    assert _row(client, analysis["id"], row_index)["region"] is None
+
+    # Le fichier original n'a jamais bougé
+    original = next(Path(tmp_data_dirs.originals_dir).iterdir())
+    assert sha256_file(original) == analysis["sha256"]
+
+
+def test_numeric_correction_keeps_number_type(client, sample_csv):
+    analysis = _create(client, sample_csv)
+    target = _row_level(analysis["anomalies"], "duplicate")[0]
+    # Correction d'une colonne numérique via une anomalie ligne+colonne fabriquée par la décision
+    from app.database.session import get_db
+    from app.models.analysis import Anomaly
+
+    db = next(client.app.dependency_overrides[get_db]())
+    anomaly = Anomaly(
+        analysis_id=analysis["id"],
+        category="outlier_iqr",
+        severity="to_verify",
+        column_name="age",
+        row_index=0,
+        current_value="30",
+        explanation="test",
+    )
+    db.add(anomaly)
+    db.commit()
+    assert _decide(client, analysis["id"], anomaly.id, "approve", corrected_value="31").status_code == 201
+    assert _row(client, analysis["id"], 0)["age"] == 31
+    # Rejeter ou ignorer ne modifie jamais la valeur
+    assert _decide(client, analysis["id"], target["id"], "ignore").status_code == 201
+    assert _row(client, analysis["id"], target["row_index"]) is not None
+    db.close()
+
+
+def test_remove_duplicates_then_undo(client, sample_csv):
+    analysis = _create(client, sample_csv)
+    base = f"/api/v1/analyses/{analysis['id']}"
+
+    dups = client.get(f"{base}/duplicates").json()
+    assert dups["total_groups"] == 1 and dups["total_to_remove"] == 2
+    assert [r["row_index"] for r in dups["rows"]] == [1, 3, 4]
+    assert [r["is_first"] for r in dups["rows"]] == [True, False, False]
+    assert {r["first_row"] for r in dups["rows"]} == {1}
+    assert dups["can_undo"] is False
+
+    removed = client.post(f"{base}/duplicates/remove")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["removed"] == 2
+
+    after = client.get(f"{base}/duplicates").json()
+    assert after["total_to_remove"] == 0 and after["rows"] == [] and after["can_undo"] is True
+    rows = client.get(f"{base}/rows", params={"first": 30}).json()
+    assert rows["total_rows"] == 3 and rows["deleted_rows"] == 2
+    assert [r["row_index"] for r in rows["rows"]] == [0, 1, 2]  # la 1re occurrence (1) est conservée
+    assert client.post(f"{base}/duplicates/remove").status_code == 400  # plus aucun doublon
+    duplicate_statuses = {a["status"] for a in _row_level(_anomalies(client, analysis["id"]), "duplicate")}
+    assert duplicate_statuses == {"approved"}
+    assert any(e["kind"] == "drop_rows" for e in client.get(f"{base}/corrections/log").json())
+
+    undone = client.post(f"{base}/duplicates/undo")
+    assert undone.status_code == 200 and undone.json()["restored"] == 2
+    assert client.get(f"{base}/duplicates").json()["total_to_remove"] == 2
+    assert {a["status"] for a in _row_level(_anomalies(client, analysis["id"]), "duplicate")} == {"pending"}
+    assert client.post(f"{base}/duplicates/undo").status_code == 400
+
+
+def test_download_corrected_working_copy(client, sample_csv, tmp_data_dirs):
+    analysis = _create(client, sample_csv)
+    base = f"/api/v1/analyses/{analysis['id']}"
+    missing = next(
+        a for a in _row_level(analysis["anomalies"], "missing") if a["column_name"] == "region"
+    )
+    _decide(client, analysis["id"], missing["id"], "approve", corrected_value="Obock")
+    client.post(f"{base}/duplicates/remove")
+
+    response = client.get(f"{base}/working-copy/download")
+    assert response.status_code == 200, response.text
+    exported = pd.read_csv(io.BytesIO(response.content), encoding="utf-8-sig")
+    assert len(exported) == 3
+    assert not exported.duplicated().any()
+    assert "Obock" in exported["region"].tolist()
+
+    original = next(Path(tmp_data_dirs.originals_dir).iterdir())
+    assert sha256_file(original) == analysis["sha256"]
+    assert pd.read_csv(original).shape[0] == 5  # l'original garde ses 5 lignes

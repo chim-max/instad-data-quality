@@ -10,14 +10,17 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.database.session import get_db
+from app.models.analysis import Analysis
 from app.schemas.analysis import (
     AnalysisCreateResponse,
     AnalysisDetail,
     AnalysisSummary,
     AnomalyOut,
+    CorrectionOut,
     DatasetRowsOut,
     DecisionCreate,
     DecisionOut,
+    DuplicatesOut,
     SpssDictionary,
 )
 from app.services.analysis_service import AnalysisService
@@ -91,9 +94,10 @@ def get_rows(
     analysis_id: str,
     indices: str = Query(default="", description="Index de lignes (0-based) séparés par des virgules"),
     limit: int = Query(default=200, ge=1, le=200),
+    first: int = Query(default=0, ge=0, le=200, description="Sans indices : N premières lignes"),
     service: AnalysisService = Depends(get_analysis_service),
 ) -> DatasetRowsOut:
-    """Lignes précises de la copie de travail — lecture seule, plafonnées à 200."""
+    """Lignes de la copie de travail corrigée — lecture seule, plafonnées à 200."""
     parsed: list[int] = []
     for part in indices.split(","):
         part = part.strip()
@@ -102,7 +106,7 @@ def get_rows(
         if not part.lstrip("-").isdigit():
             raise HTTPException(status_code=400, detail=f"Index de ligne invalide : {part}")
         parsed.append(int(part))
-    result = service.get_rows(analysis_id, parsed, limit=limit)
+    result = service.get_rows(analysis_id, parsed, limit=limit, first=first)
     if result is None:
         raise HTTPException(status_code=404, detail="Analyse introuvable.")
     return result
@@ -169,6 +173,80 @@ def create_decision(
     out = DecisionOut.model_validate(row)
     out.cascaded_count = cascaded
     return out
+
+
+@router.delete("/{analysis_id}/decisions/{anomaly_id}")
+def undo_decision(
+    analysis_id: str,
+    anomaly_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    """« Annuler la décision » : l'anomalie repasse en attente (historique conservé)."""
+    service.corrections.undo_decision(analysis_id, anomaly_id)
+    return {"anomaly_id": anomaly_id, "status": "pending", "message": "Décision annulée."}
+
+
+@router.get("/{analysis_id}/duplicates", response_model=DuplicatesOut)
+def list_duplicates(
+    analysis_id: str,
+    limit: int = Query(default=200, ge=1, le=200),
+    service: AnalysisService = Depends(get_analysis_service),
+) -> DuplicatesOut:
+    result = service.get_duplicates(analysis_id, limit=limit)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Analyse introuvable.")
+    return result
+
+
+def _analysis_or_404(service: AnalysisService, analysis_id: str):
+    row = service.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Analyse introuvable.")
+    return row
+
+
+@router.post("/{analysis_id}/duplicates/remove")
+def remove_duplicates(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    """Supprime les doublons de la copie de travail (1re occurrence conservée). Original intact."""
+    removed = service.working.drop_duplicates(_analysis_or_404(service, analysis_id))
+    return {"removed": removed, "message": f"{removed} doublon(s) supprimé(s) de la copie de travail."}
+
+
+@router.post("/{analysis_id}/duplicates/undo")
+def undo_remove_duplicates(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    restored = service.working.undo_drop(_analysis_or_404(service, analysis_id))
+    return {"restored": restored, "message": f"{restored} ligne(s) restaurée(s)."}
+
+
+@router.get("/{analysis_id}/corrections/log", response_model=list[CorrectionOut])
+def correction_log(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> list[CorrectionOut]:
+    """Journal : ligne, colonne, ancienne/nouvelle valeur, décision, justification, horodatage."""
+    _analysis_or_404(service, analysis_id)
+    return [CorrectionOut.model_validate(c) for c in service.working.log(analysis_id)]
+
+
+@router.get("/{analysis_id}/working-copy/download")
+def download_working_copy(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> FileResponse:
+    """« Télécharger le fichier corrigé » : la copie de travail avec toutes les corrections."""
+    path = service.working.export(_analysis_or_404(service, analysis_id))
+    media = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if path.suffix.lower() == ".xlsx"
+        else "text/csv"
+    )
+    return FileResponse(path=path, media_type=media, filename=path.name)
 
 
 @router.post("/{analysis_id}/corrections/apply")

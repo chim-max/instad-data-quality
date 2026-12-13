@@ -13,7 +13,11 @@ export interface Anomaly {
   proposed_action: ProposedAction;
   method?: string | null;
   extra?: Record<string, unknown> | null;
+  /** Statut de validation humaine (dernière décision enregistrée). */
+  status?: AnomalyStatus;
 }
+
+export type AnomalyStatus = "pending" | "approved" | "rejected" | "ignored";
 
 export interface ColumnProfile {
   name: string;
@@ -156,6 +160,8 @@ export interface DatasetRowsOut {
   limit: number;
   columns: string[];
   rows: DatasetRow[];
+  /** Lignes retirées de la copie de travail (doublons supprimés). */
+  deleted_rows?: number;
 }
 
 /** Lignes précises de la copie de travail (lecture seule, 200 maximum). */
@@ -163,6 +169,51 @@ export async function getRows(id: string, indices: number[], limit = 200): Promi
   const query = new URLSearchParams({ indices: indices.join(","), limit: String(limit) });
   const res = await fetch(`${API_URL}/analyses/${id}/rows?${query.toString()}`, { cache: "no-store" });
   return handle(res);
+}
+
+/** N premières lignes de la copie de travail corrigée (aperçu à jour après corrections). */
+export async function getFirstRows(id: string, first = 30): Promise<DatasetRowsOut> {
+  const res = await fetch(`${API_URL}/analyses/${id}/rows?first=${first}`, { cache: "no-store" });
+  return handle(res);
+}
+
+export interface DuplicateRow extends DatasetRow {
+  /** Première occurrence du groupe (0-based) : la ligne à conserver. */
+  first_row: number;
+  is_first: boolean;
+}
+
+export interface DuplicatesOut {
+  total_groups: number;
+  total_to_remove: number;
+  returned: number;
+  limit: number;
+  columns: string[];
+  rows: DuplicateRow[];
+  can_undo: boolean;
+}
+
+/** Groupes de doublons encore présents dans la copie de travail (200 lignes maximum). */
+export async function getDuplicates(id: string): Promise<DuplicatesOut> {
+  const res = await fetch(`${API_URL}/analyses/${id}/duplicates`, { cache: "no-store" });
+  return handle(res);
+}
+
+/** Supprime les doublons de la copie de travail (1re occurrence conservée). */
+export async function removeDuplicates(id: string): Promise<{ removed: number; message: string }> {
+  const res = await fetch(`${API_URL}/analyses/${id}/duplicates/remove`, { method: "POST" });
+  return handle(res);
+}
+
+/** Annule la dernière suppression de doublons. */
+export async function undoRemoveDuplicates(id: string): Promise<{ restored: number; message: string }> {
+  const res = await fetch(`${API_URL}/analyses/${id}/duplicates/undo`, { method: "POST" });
+  return handle(res);
+}
+
+/** Export de la copie de travail avec toutes les corrections (l'original reste intact). */
+export function workingCopyDownloadUrl(id: string): string {
+  return `${API_URL}/analyses/${id}/working-copy/download`;
 }
 
 export async function createAnalysis(file: File, idColumn = "identifiant"): Promise<AnalysisCreateResponse> {
@@ -220,6 +271,12 @@ export async function createDecision(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  return handle(res);
+}
+
+/** « Annuler la décision » : l'anomalie repasse en attente. */
+export async function undoDecision(analysisId: string, anomalyId: string): Promise<{ status: string }> {
+  const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions/${anomalyId}`, { method: "DELETE" });
   return handle(res);
 }
 

@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.core.security import get_extension
 from app.models.analysis import Analysis, Anomaly, Decision
 from app.services.file_service import FileService
+from app.services.working_copy_service import WorkingCopyService, latest_statuses
 
 
 class CorrectionService:
@@ -19,6 +20,7 @@ class CorrectionService:
         self.settings = settings
         self.db = db
         self.files = FileService(settings)
+        self.working = WorkingCopyService(settings, db)
 
     def record_decision(
         self,
@@ -49,6 +51,13 @@ class CorrectionService:
             raise HTTPException(status_code=404, detail="Anomalie introuvable.")
         if decision not in {"approve", "ignore", "reject"}:
             raise HTTPException(status_code=400, detail="Décision invalide.")
+        # Rejeter = déclarer un faux positif : la justification est obligatoire.
+        # Approuver et Ignorer fonctionnent sans justification.
+        if decision == "reject" and not (comment or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Une justification est obligatoire pour rejeter une anomalie (faux positif).",
+            )
 
         note = comment or ""
         if corrected_value is not None and corrected_value != "":
@@ -69,6 +78,8 @@ class CorrectionService:
                 decided_by=decided_by,
             )
             self.db.add(row)
+            # Journal de la copie de travail (+ modification si valeur corrigée approuvée)
+            self.working.log_decision(analysis, target, decision, corrected_value, comment)
             if primary is None:
                 primary = row
 
@@ -81,12 +92,11 @@ class CorrectionService:
         if not cascade or not anomaly.column_name:
             return [anomaly]
 
+        # Déjà traitées = dernière décision différente de « pending » (une annulation remet en attente)
         already = {
-            d.anomaly_id
-            for d in self.db.query(Decision)
-            .filter(Decision.analysis_id == anomaly.analysis_id)
-            .all()
-            if d.anomaly_id
+            anomaly_id
+            for anomaly_id, state in latest_statuses(self.db, anomaly.analysis_id).items()
+            if state != "pending"
         }
 
         siblings = (
@@ -107,6 +117,35 @@ class CorrectionService:
                 continue
             targets.append(sibling)
         return targets
+
+    def undo_decision(self, analysis_id: str, anomaly_id: str, decided_by: str = "agent_humain") -> None:
+        """« Annuler la décision » : l'anomalie repasse en attente, ses corrections sont retirées.
+
+        L'historique est conservé : on ajoute une décision « pending » au lieu d'effacer.
+        """
+        analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if not analysis:
+            raise HTTPException(status_code=404, detail="Analyse introuvable.")
+        anomaly = (
+            self.db.query(Anomaly)
+            .filter(Anomaly.id == anomaly_id, Anomaly.analysis_id == analysis_id)
+            .first()
+        )
+        if not anomaly:
+            raise HTTPException(status_code=404, detail="Anomalie introuvable.")
+        if latest_statuses(self.db, analysis_id).get(anomaly_id, "pending") == "pending":
+            raise HTTPException(status_code=400, detail="Aucune décision à annuler pour cette anomalie.")
+        self.db.add(
+            Decision(
+                analysis_id=analysis_id,
+                anomaly_id=anomaly_id,
+                decision="pending",
+                comment="Décision annulée",
+                decided_by=decided_by,
+            )
+        )
+        self.working.undo_anomaly(analysis, anomaly)
+        self.db.commit()
 
     def list_decisions(self, analysis_id: str) -> list[Decision] | None:
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
@@ -130,6 +169,13 @@ class CorrectionService:
             .filter(Decision.analysis_id == analysis_id, Decision.decision == "approve")
             .all()
         )
+        # Ignore les approbations annulées ensuite (dernière décision ≠ approve)
+        statuses = latest_statuses(self.db, analysis_id)
+        latest_approve: dict[str, Decision] = {}
+        for d in sorted(decisions, key=lambda d: d.created_at):
+            if d.anomaly_id and statuses.get(d.anomaly_id) == "approved":
+                latest_approve[d.anomaly_id] = d
+        decisions = list(latest_approve.values())
         if not decisions:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

@@ -6,8 +6,6 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-import pandas as pd
-
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
@@ -21,6 +19,8 @@ from app.schemas.analysis import (
     DatasetProfile,
     DatasetRow,
     DatasetRowsOut,
+    DuplicateRow,
+    DuplicatesOut,
     ScoreBreakdown,
     SpssDictionary,
 )
@@ -34,24 +34,8 @@ from app.services.report_service import ReportService
 from app.services.scoring_service import ScoringService
 from app.services.spss_service import SpssService
 from app.services.validation_service import ValidationService
+from app.services.working_copy_service import WorkingCopyService, latest_statuses
 from app.services.yaml_rules_service import YamlRulesService
-
-# Petit cache (lecture seule) des copies de travail déjà chargées : évite de relire un gros
-# fichier (100 000 lignes) à chaque demande de lignes. Clé : chemin + date de modification.
-_FRAME_CACHE: dict[tuple[str, float], pd.DataFrame] = {}
-_FRAME_CACHE_MAX = 2
-
-
-def _cached_working_frame(files: FileService, path: Path) -> pd.DataFrame:
-    key = (str(path), path.stat().st_mtime)
-    frame = _FRAME_CACHE.get(key)
-    if frame is None:
-        frame = files.load_dataframe(path)
-        if len(_FRAME_CACHE) >= _FRAME_CACHE_MAX:
-            _FRAME_CACHE.pop(next(iter(_FRAME_CACHE)))
-        _FRAME_CACHE[key] = frame
-    return frame
-
 
 class AnalysisService:
     def __init__(self, settings: Settings, db: Session):
@@ -70,6 +54,7 @@ class AnalysisService:
         self.scoring = ScoringService(settings)
         self.spss = SpssService()
         self.corrections = CorrectionService(settings, db)
+        self.working = WorkingCopyService(settings, db)
         self.reports = ReportService(settings, db)
 
     async def create_from_upload(self, upload: UploadFile, id_column: str | None = "identifiant") -> AnalysisDetail:
@@ -210,37 +195,79 @@ class AnalysisService:
             frame.to_excel(out_path, index=False, engine="openpyxl")
         return out_path
 
-    def get_rows(self, analysis_id: str, indices: list[int], limit: int = 200) -> DatasetRowsOut | None:
-        """Renvoie des lignes précises de la copie de travail, en lecture seule.
+    def get_rows(
+        self,
+        analysis_id: str,
+        indices: list[int],
+        limit: int = 200,
+        first: int = 0,
+    ) -> DatasetRowsOut | None:
+        """Lignes de la copie de travail corrigée, en lecture seule (plafonnées à `limit`).
 
-        Sert à la mise en évidence des anomalies hors de l'aperçu. Le fichier n'est jamais
-        modifié ; le résultat est plafonné à `limit` lignes.
+        - `indices` : lignes précises (mise en évidence hors de l'aperçu) ;
+        - sinon `first` : les N premières lignes encore présentes (aperçu à jour).
+        Les lignes supprimées (doublons) ne sont jamais renvoyées.
         """
         row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
         if not row:
             return None
-        df = _cached_working_frame(self.files, Path(row.working_path))
+        df, deleted = self.working.effective(row)
         total = len(df)
-        wanted = sorted({i for i in indices if 0 <= i < total})
+        if indices:
+            wanted = sorted({i for i in indices if 0 <= i < total and i not in deleted})
+        else:
+            wanted = []
+            for i in range(total):
+                if len(wanted) >= first:
+                    break
+                if i not in deleted:
+                    wanted.append(i)
         selected = wanted[:limit]
-        rows: list[DatasetRow] = []
-        if selected:
-            subset = df.iloc[selected]
-            for position, (_, series) in zip(selected, subset.iterrows()):
-                rows.append(
-                    DatasetRow(
-                        row_index=int(position),
-                        values={str(k): self.profiling._json_safe(v) for k, v in series.items()},
-                    )
-                )
         return DatasetRowsOut(
-            total_rows=total,
+            total_rows=total - len(deleted),
             requested=len(wanted),
-            returned=len(rows),
+            returned=len(selected),
             limit=limit,
             columns=[str(c) for c in df.columns],
-            rows=rows,
+            rows=[DatasetRow(row_index=i, values=values) for i, values in self._row_values(df, selected)],
+            deleted_rows=len(deleted),
         )
+
+    def get_duplicates(self, analysis_id: str, limit: int = 200) -> DuplicatesOut | None:
+        """Groupes de doublons restants, groupe par groupe, 1re occurrence en tête."""
+        row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if not row:
+            return None
+        df, _ = self.working.effective(row)
+        groups = self.working.duplicate_groups(row)
+        selected: list[tuple[int, int]] = []  # (ligne, 1re occurrence)
+        for group in groups:
+            if len(selected) + len(group) > limit and selected:
+                break
+            selected.extend((i, group[0]) for i in group)
+        selected = selected[:limit]
+        values = dict(self._row_values(df, [i for i, _ in selected]))
+        return DuplicatesOut(
+            total_groups=len(groups),
+            total_to_remove=sum(len(g) - 1 for g in groups),
+            returned=len(selected),
+            limit=limit,
+            columns=[str(c) for c in df.columns],
+            rows=[
+                DuplicateRow(row_index=i, values=values[i], first_row=first, is_first=i == first)
+                for i, first in selected
+            ],
+            can_undo=self.working.can_undo_drop(analysis_id),
+        )
+
+    def _row_values(self, df, positions: list[int]) -> list[tuple[int, dict[str, Any]]]:
+        if not positions:
+            return []
+        subset = df.iloc[positions]
+        return [
+            (int(position), {str(k): self.profiling._json_safe(v) for k, v in series.items()})
+            for position, (_, series) in zip(positions, subset.iterrows())
+        ]
 
     def get_anomalies(
         self,
@@ -256,7 +283,11 @@ class AnalysisService:
             query = query.filter(Anomaly.category == category)
         if severity:
             query = query.filter(Anomaly.severity == severity)
-        return [self._anomaly_out(a) for a in query.order_by(Anomaly.created_at.asc()).all()]
+        statuses = latest_statuses(self.db, analysis_id)
+        return [
+            self._anomaly_out(a, statuses.get(a.id, "pending"))
+            for a in query.order_by(Anomaly.created_at.asc()).all()
+        ]
 
     def original_preserved(self, analysis_id: str) -> bool | None:
         row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
@@ -292,13 +323,14 @@ class AnalysisService:
     ) -> AnalysisDetail:
         summary = self._to_summary(row)
         dictionary = self._dictionary_from_row(row)
+        statuses = latest_statuses(self.db, row.id)
         return AnalysisDetail(
             **summary.model_dump(),
             score=score,
             profile=profile,
             preview=preview,
             columns=columns,
-            anomalies=[self._anomaly_out(a) for a in anomalies],
+            anomalies=[self._anomaly_out(a, statuses.get(a.id, "pending")) for a in anomalies],
             has_spss_dictionary=dictionary is not None,
             dictionary=dictionary,
             source_format=self._source_format(row),
@@ -318,7 +350,7 @@ class AnalysisService:
         return ext or "unknown"
 
     @staticmethod
-    def _anomaly_out(a: Anomaly) -> AnomalyOut:
+    def _anomaly_out(a: Anomaly, status: str = "pending") -> AnomalyOut:
         extra = json.loads(a.extra_json) if a.extra_json else None
         return AnomalyOut(
             id=a.id,
@@ -332,4 +364,5 @@ class AnalysisService:
             proposed_action=a.proposed_action,  # type: ignore[arg-type]
             method=a.method,
             extra=extra,
+            status=status,  # type: ignore[arg-type]
         )

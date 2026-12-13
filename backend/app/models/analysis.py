@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.session import Base
@@ -91,3 +91,32 @@ class Decision(Base):
 
     analysis: Mapped[Analysis] = relationship("Analysis", back_populates="decisions")
     anomaly: Mapped[Anomaly | None] = relationship("Anomaly", back_populates="decisions")
+
+
+class Correction(Base):
+    """Journal des corrections appliquées à la COPIE DE TRAVAIL (jamais à l'original).
+
+    La copie de travail « effective » = fichier de travail + entrées actives de ce journal,
+    rejouées dans l'ordre de `seq`. Les suppressions de lignes sont logiques : les numéros
+    de ligne des anomalies restent ainsi valables, et l'annulation est triviale.
+
+    kind : cell (valeur d'une cellule) | fill_column (remplir les manquants d'une colonne)
+           | decision (décision sans modification) | drop_rows (suppression de doublons)
+           | undo (trace d'une annulation)
+    """
+
+    __tablename__ = "corrections"
+
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    analysis_id: Mapped[str] = mapped_column(String(36), ForeignKey("analyses.id"), index=True)
+    anomaly_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    row_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    column_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    old_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    justification: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rows_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # lignes supprimées
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
