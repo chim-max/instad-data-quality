@@ -1,0 +1,333 @@
+"use client";
+
+// « Comparaison avant / après » : étape entre les résultats et la validation.
+// Tout vient du backend (GET /analyses/{id}/comparison) : AVANT = instantané de la première
+// analyse, APRÈS = copie de travail corrigée + décisions en vigueur. Vue en direct.
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { AppShell } from "@/components/AppShell";
+import { Icon } from "@/components/icons";
+import {
+  Badge,
+  ErrorBlock,
+  InfoBlock,
+  LoadingBlock,
+  SectionCard,
+  SuccessBlock,
+  btnCta,
+  btnPrimary,
+  btnSecondary,
+  tableClass,
+  tableWrap,
+  tdClass,
+  thClass,
+  theadClass,
+  trClass,
+} from "@/components/ui";
+import {
+  Comparison,
+  comparisonReportUrl,
+  correctedFileUrl,
+  downloadFile,
+  getComparison,
+  originalDownloadUrl,
+} from "@/lib/api";
+import { useDecisionsSync } from "@/lib/decisionSync";
+
+/** Sens d'amélioration : « up » = plus haut est mieux, « down » = plus bas est mieux. */
+type Better = "up" | "down" | "none";
+
+const fmt = (n: number | null | undefined, digits = 0) =>
+  n == null ? "—" : n.toLocaleString("fr-FR", { maximumFractionDigits: digits, minimumFractionDigits: digits });
+
+/** Différence avec flèche et couleur : vert = mieux, rouge = moins bien, gris = sans effet. */
+function Delta({ before, after, better, digits = 0 }: { before: number | null; after: number | null; better: Better; digits?: number }) {
+  if (before == null || after == null) return <span className="text-on-surface-variant">—</span>;
+  const diff = Math.round((after - before) * 10 ** digits) / 10 ** digits;
+  if (diff === 0) return <span className="tabular-nums text-on-surface-variant">= 0</span>;
+  const improved = better === "none" ? null : better === "up" ? diff > 0 : diff < 0;
+  const color = improved === null ? "text-on-surface-variant" : improved ? "text-success" : "text-danger";
+  const arrow = diff > 0 ? "▲" : "▼";
+  return (
+    <span className={`inline-flex items-center gap-1 tabular-nums ${color}`}>
+      <span aria-hidden="true">{arrow}</span>
+      {diff > 0 ? "+" : "−"}
+      {fmt(Math.abs(diff), digits)}
+      <span className="sr-only">{improved === null ? "" : improved ? " (amélioration)" : " (dégradation)"}</span>
+    </span>
+  );
+}
+
+export default function ComparaisonPage() {
+  const params = useParams<{ id: string }>();
+  const id = params.id;
+  const [data, setData] = useState<Comparison | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!id) return;
+    try {
+      setData(await getComparison(id));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Comparaison indisponible.");
+    }
+  }, [id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // Vue en direct : une décision prise sur une autre page met la comparaison à jour.
+  useDecisionsSync(id, () => {
+    load();
+  });
+
+  async function download(kind: "original" | "corrected" | "report") {
+    if (!id || !data) return;
+    const stem = data.original_filename.replace(/\.[^.]+$/, "");
+    const [url, fallback] =
+      kind === "original"
+        ? [originalDownloadUrl(id), data.original_filename]
+        : kind === "corrected"
+          ? [correctedFileUrl(id), `${stem}_corrige.csv`]
+          : [comparisonReportUrl(id), `${stem}_comparaison.csv`];
+    setBusy(kind);
+    setNotice(null);
+    setError(null);
+    try {
+      const name = await downloadFile(url, fallback);
+      setNotice(`Téléchargement : ${name}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Téléchargement impossible.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copySha() {
+    if (!data) return;
+    try {
+      await navigator.clipboard.writeText(data.sha256);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("Copie impossible : sélectionnez l’empreinte manuellement.");
+    }
+  }
+
+  if (!data) {
+    return (
+      <AppShell title="Comparaison avant / après">
+        {error ? <ErrorBlock message={error} /> : <LoadingBlock />}
+      </AppShell>
+    );
+  }
+
+  const { before, after } = data.summary;
+  const hasCorrections = data.changes.cells_corrected > 0 || data.changes.rows_removed > 0;
+  const maxType = Math.max(1, ...data.by_type.map((t) => Math.max(t.before, t.after)));
+  const summaryRows: { label: string; b: number | null; a: number | null; better: Better; digits?: number }[] = [
+    { label: "Score de qualité (/100)", b: before.score, a: after.score, better: "up", digits: 1 },
+    { label: "Lignes", b: before.rows, a: after.rows, better: "none" },
+    { label: "Colonnes", b: before.columns, a: after.columns, better: "none" },
+    { label: "Problèmes détectés", b: before.total, a: after.total, better: "down" },
+    { label: "Erreurs certaines", b: before.errors, a: after.errors, better: "down" },
+    { label: "À vérifier", b: before.to_verify, a: after.to_verify, better: "down" },
+    { label: "Problèmes restants", b: before.remaining, a: after.remaining, better: "down" },
+  ];
+
+  return (
+    <AppShell
+      title="Comparaison avant / après"
+      subtitle={`${data.original_filename} — première analyse face à l’état actuel. L’original reste intact.`}
+    >
+      {error ? <ErrorBlock message={error} /> : null}
+      {notice ? <SuccessBlock message={notice} /> : null}
+
+      {/* E. Vue en direct */}
+      <InfoBlock tone={data.live ? "cta" : "primary"}>
+        {data.live ? (
+          <>
+            <strong>Vue en direct.</strong> La comparaison se met à jour à chaque décision ; elle n’est pas
+            définitive tant que tous les cas ne sont pas traités ({fmt(data.changes.cases.pending)} cas en attente).
+          </>
+        ) : (
+          <>
+            <strong>Tous les cas sont traités.</strong> Cette comparaison reflète l’état final de la copie de travail.
+          </>
+        )}
+      </InfoBlock>
+
+      {/* A. Résumé */}
+      <SectionCard
+        id="section-a"
+        title="A. Résumé"
+        action={
+          data.snapshot_approximate ? (
+            <Badge tone="warning" icon="alert">
+              « Avant » approximatif (analyse antérieure)
+            </Badge>
+          ) : (
+            <Badge tone="neutral">Avant = première analyse</Badge>
+          )
+        }
+      >
+        <div className={tableWrap}>
+          <table className={tableClass}>
+            <thead className={theadClass}>
+              <tr>
+                <th className={thClass}>Indicateur</th>
+                <th className={`${thClass} text-right`}>Avant</th>
+                <th className={`${thClass} text-right`}>Après</th>
+                <th className={`${thClass} text-right`}>Différence</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summaryRows.map((r) => (
+                <tr key={r.label} className={trClass}>
+                  <td className={tdClass}>{r.label}</td>
+                  <td className={`${tdClass} text-right tabular-nums`}>{fmt(r.b, r.digits)}</td>
+                  <td className={`${tdClass} text-right tabular-nums font-semibold`}>{fmt(r.a, r.digits)}</td>
+                  <td className={`${tdClass} text-right`}>
+                    <Delta before={r.b} after={r.a} better={r.better} digits={r.digits} />
+                  </td>
+                </tr>
+              ))}
+              {data.score_dimensions.map((d) => (
+                <tr key={d.key} className={trClass}>
+                  <td className={`${tdClass} pl-8 text-on-surface-variant`}>Score — {d.label}</td>
+                  <td className={`${tdClass} text-right tabular-nums`}>{fmt(d.before, 1)}</td>
+                  <td className={`${tdClass} text-right tabular-nums`}>{fmt(d.after, 1)}</td>
+                  <td className={`${tdClass} text-right`}>
+                    <Delta before={d.before} after={d.after} better="up" digits={1} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-body-sm text-on-surface-variant">
+          Score « Après » recalculé sur la copie de travail corrigée avec la même fonction que le premier score.{" "}
+          {data.outlier_note}
+        </p>
+      </SectionCard>
+
+      {/* B. Par type d'anomalie */}
+      <SectionCard id="section-b" title="B. Par type d’anomalie">
+        <div className={tableWrap}>
+          <table className={tableClass}>
+            <thead className={theadClass}>
+              <tr>
+                <th className={thClass}>Type</th>
+                <th className={`${thClass} text-right`}>Avant</th>
+                <th className={`${thClass} text-right`}>Après</th>
+                <th className={`${thClass} text-right`}>Différence</th>
+                <th className={`${thClass} w-1/3`}>Comparaison</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.by_type.map((t) => (
+                <tr key={t.category} className={trClass}>
+                  <td className={tdClass}>{t.label}</td>
+                  <td className={`${tdClass} text-right tabular-nums`}>{fmt(t.before)}</td>
+                  <td className={`${tdClass} text-right tabular-nums font-semibold`}>{fmt(t.after)}</td>
+                  <td className={`${tdClass} text-right`}>
+                    <Delta before={t.before} after={t.after} better="down" />
+                  </td>
+                  <td className={tdClass}>
+                    <div className="flex flex-col gap-1" aria-hidden="true">
+                      <div className="h-2 rounded-full bg-outline-variant" style={{ width: `${(t.before / maxType) * 100}%` }} />
+                      <div className="h-2 rounded-full bg-primary" style={{ width: `${(t.after / maxType) * 100}%` }} />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {data.by_type.length === 0 ? (
+                <tr className={trClass}>
+                  <td className={tdClass} colSpan={5}>
+                    Aucune anomalie détectée.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex flex-wrap items-center gap-4 text-body-sm text-on-surface-variant">
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-6 rounded-full bg-outline-variant" aria-hidden="true" /> Avant
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-6 rounded-full bg-primary" aria-hidden="true" /> Après
+          </span>
+          <span>« Après » = problèmes encore présents (corrigés, confirmés, rejetés et ignorés exclus).</span>
+        </div>
+      </SectionCard>
+
+      {/* D. Téléchargements */}
+      <SectionCard id="section-d" title="D. Téléchargements">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="flex flex-col gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
+            <p className="text-label text-on-surface">Fichier corrigé</p>
+            <p className="text-body-sm text-on-surface-variant">
+              {!hasCorrections
+                ? "Disponible dès qu’une correction ou une suppression de doublons a été faite."
+                : after.remaining > 0
+                  ? `Attention : ${fmt(after.remaining)} problème(s) restent à traiter dans ce fichier.`
+                  : "Toutes les anomalies sont traitées."}
+            </p>
+            <button
+              type="button"
+              className={after.remaining > 0 ? btnSecondary : btnCta}
+              disabled={!hasCorrections || busy !== null}
+              title={!hasCorrections ? "Aucune donnée corrigée pour l’instant" : undefined}
+              onClick={() => download("corrected")}
+            >
+              <Icon name="download" className="h-4 w-4" />
+              {after.remaining > 0 && hasCorrections ? "Télécharger le fichier corrigé (incomplet)" : "Télécharger le fichier corrigé"}
+            </button>
+          </div>
+          <div className="flex min-w-0 flex-col gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
+            <p className="text-label text-on-surface">Fichier original</p>
+            <p className="text-body-sm text-on-surface-variant">
+              Octets identiques au fichier déposé ; empreinte revérifiée avant l’envoi.
+            </p>
+            <div className="flex min-w-0 items-start gap-2">
+              <code className="min-w-0 flex-1 break-all font-mono text-mono-sm text-on-surface">{data.sha256}</code>
+              <button type="button" onClick={copySha} className={`${btnSecondary} shrink-0`} aria-label="Copier l’empreinte SHA-256">
+                <Icon name={copied ? "check" : "copy"} className="h-4 w-4" />
+                {copied ? "Copié" : "Copier"}
+              </button>
+            </div>
+            <button type="button" className={btnSecondary} disabled={busy !== null} onClick={() => download("original")}>
+              <Icon name="shield" className="h-4 w-4" />
+              Télécharger le fichier original
+            </button>
+          </div>
+          <div className="flex flex-col gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
+            <p className="text-label text-on-surface">Rapport de comparaison</p>
+            <p className="text-body-sm text-on-surface-variant">
+              CSV avec les sections A à C (résumé, par type, ce qui a changé et toutes les cellules modifiées).
+            </p>
+            <button type="button" className={btnPrimary} disabled={busy !== null} onClick={() => download("report")}>
+              <Icon name="fileDown" className="h-4 w-4" />
+              Télécharger le rapport de comparaison
+            </button>
+          </div>
+        </div>
+      </SectionCard>
+
+      <div className="flex flex-wrap justify-end gap-3">
+        <Link href={`/validation?analysisId=${id}`} className={btnCta}>
+          Aller à la validation
+          <Icon name="arrowRight" className="h-4 w-4" />
+        </Link>
+      </div>
+    </AppShell>
+  );
+}

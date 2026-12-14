@@ -572,3 +572,85 @@ export async function fetchCleanedFile(sessionId: string, originalName: string):
 }
 
 export { API_URL };
+
+// ---------------------------------------------------------------------------
+// Comparaison avant / après
+// ---------------------------------------------------------------------------
+export interface ComparisonSide {
+  score: number | null;
+  rows: number;
+  columns: number;
+  total: number;
+  errors: number;
+  to_verify: number;
+  remaining: number;
+}
+
+export interface ChangedCell {
+  row_index: number;
+  column: string;
+  old_value: string | null;
+  new_value: string | null;
+  status: AnomalyStatus;
+  kind: string;
+  justification: string | null;
+  changed_at: string | null;
+}
+
+export interface Comparison {
+  analysis_id: string;
+  original_filename: string;
+  sha256: string;
+  /** Instantané reconstruit pour une analyse ancienne : « Avant » approximatif. */
+  snapshot_approximate: boolean;
+  /** Vue en direct : des cas restent à traiter. */
+  live: boolean;
+  outlier_note: string;
+  summary: { before: ComparisonSide; after: ComparisonSide };
+  score_dimensions: { key: string; label: string; before: number | null; after: number | null }[];
+  by_type: { category: string; label: string; before: number; after: number; difference: number }[];
+  changes: { cases: CaseCounts; cells_corrected: number; rows_removed: number; duplicates_removed: number };
+  changed_cells: { total: number; offset: number; limit: number; items: ChangedCell[] };
+}
+
+export async function getComparison(id: string, cellsOffset = 0, cellsLimit = 50): Promise<Comparison> {
+  const res = await fetch(
+    `${API_URL}/analyses/${id}/comparison?cells_offset=${cellsOffset}&cells_limit=${cellsLimit}`,
+    { cache: "no-store" },
+  );
+  return handle(res);
+}
+
+export const originalDownloadUrl = (id: string) => `${API_URL}/analyses/${id}/original`;
+export const correctedFileUrl = (id: string) => `${API_URL}/analyses/${id}/corrected`;
+export const comparisonReportUrl = (id: string) => `${API_URL}/analyses/${id}/comparison/report`;
+
+/**
+ * Télécharge un fichier servi en pièce jointe. Passe par fetch pour afficher une erreur
+ * lisible (ex. 409 : original altéré) au lieu d'ouvrir une page d'erreur JSON.
+ */
+export async function downloadFile(url: string, fallbackName: string): Promise<string> {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    let detail: unknown = null;
+    try {
+      detail = (await res.json()).detail;
+    } catch {
+      /* réponse non JSON */
+    }
+    throw new Error(errorMessage(detail, `Téléchargement impossible (${res.status}).`));
+  }
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  const plain = /filename="([^"]+)"/i.exec(disposition)?.[1];
+  const name = encoded ? decodeURIComponent(encoded) : (plain ?? fallbackName);
+  const blobUrl = URL.createObjectURL(await res.blob());
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  return name;
+}
