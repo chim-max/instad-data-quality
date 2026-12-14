@@ -112,6 +112,23 @@ class AnomalyState:
     status: str = "pending"
     via_category: str | None = None
     stale: bool = False  # une décision existait mais la valeur a changé depuis
+    decision: Decision | None = None  # décision en vigueur (date, auteur, justification)
+
+
+# Regroupement des statuts pour les compteurs et filtres communs aux deux pages
+# (résultats et Validation) : En attente / Résolu / Rejeté / Ignoré.
+STATUS_GROUP = {
+    "pending": "pending",
+    "to_reevaluate": "pending",
+    "resolved_by_correction": "resolved",
+    "value_confirmed": "resolved",
+    "approved": "resolved",
+    "resolved_row_deleted": "resolved",
+    "rejected": "rejected",
+    "ignored": "ignored",
+}
+# Statut d'un cas qui regroupe plusieurs anomalies : le plus « ouvert » l'emporte.
+_GROUP_PRIORITY = ("pending", "ignored", "rejected", "resolved")
 
 
 @dataclass
@@ -198,6 +215,7 @@ class CaseService:
                     state.stale = True
                 else:
                     state.status = d.status or LEGACY_STATUS.get(d.decision, "pending")
+                    state.decision = d
                     if state.status != "pending" and d.via_category and d.via_category != a.category:
                         state.via_category = d.via_category
             result[a.id] = state
@@ -232,6 +250,7 @@ class CaseService:
         out: dict[str, dict[str, Any]] = {}
         for a in anomalies:
             st = states.get(a.id, AnomalyState())
+            d = st.decision if st.status != "pending" else None
             info: dict[str, Any] = {
                 "status": st.status,
                 "case_id": case_id_of(a),
@@ -239,6 +258,11 @@ class CaseService:
                 "stale_decision": st.stale,
                 "case_detectors": [],
                 "row_detectors": [],
+                # Décision en vigueur, lue en base : identique sur toutes les pages.
+                "decided_at": d.created_at if d else None,
+                "decided_by": d.decided_by if d else None,
+                "decision_comment": d.comment if d else None,
+                "decided_value": d.value_ref if d and not (d.value_ref or "").startswith("row:") else None,
             }
             if a.row_index is not None:
                 if a.column_name:
@@ -248,6 +272,27 @@ class CaseService:
                     info["case_detectors"] = brief(by_row.get(a.row_index, []), a.id)
             out[a.id] = info
         return out
+
+    @staticmethod
+    def case_counts(anomalies: list[Anomaly], states: dict[str, AnomalyState]) -> dict[str, int]:
+        """Compteurs par CAS (cellule « ligne:colonne », ou carte « colonne entière »).
+
+        Source unique des compteurs des deux pages : en attente / résolus / rejetés / ignorés.
+        Un cas dont une anomalie est encore ouverte reste « en attente ».
+        """
+        groups: dict[str, set[str]] = {}
+        for a in anomalies:
+            group = STATUS_GROUP.get(states.get(a.id, AnomalyState()).status)
+            if group is None:  # obsolète : plus affichée
+                continue
+            key = case_id_of(a) or f"card:{a.id}"
+            groups.setdefault(key, set()).add(group)
+        counts = {name: 0 for name in _GROUP_PRIORITY}
+        for found in groups.values():
+            counts[next(g for g in _GROUP_PRIORITY if g in found)] += 1
+        counts["total"] = len(groups)
+        counts["treated"] = counts["total"] - counts["pending"]
+        return counts
 
     # ============================================================== décisions
     def new_batch(self) -> _Batch:
@@ -976,6 +1021,8 @@ class CaseService:
         )
         remaining = self._remaining(analysis, df, deleted, anomalies, states)
         return {
+            # Cas en attente / résolus / rejetés / ignorés (compteurs communs aux deux pages).
+            "cases": self.case_counts(anomalies, states),
             "remaining": remaining,
             "remaining_total": sum(item["count"] for item in remaining),
             # Fichier corrigé proposé seulement quand plus rien n'est à traiter.

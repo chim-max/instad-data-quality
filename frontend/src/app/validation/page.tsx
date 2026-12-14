@@ -25,18 +25,31 @@ import {
 import {
   AnalysisSummary,
   Anomaly,
-  Decision,
   ChangesSummary,
   applyCorrections,
   createDecision,
   getAnomalies,
   getChanges,
   listAnalyses,
-  listDecisions,
+  undoDecision,
 } from "@/lib/api";
 import { explainAnomaly } from "@/lib/anomalyExplain";
-
-type StatusFilter = "pending" | "decided";
+import { JustificationDialog } from "@/components/JustificationDialog";
+import {
+  STATUS_FILTERS,
+  STATUS_LABEL,
+  STATUS_TONE,
+  StatusFilter,
+  caseHasOpenError,
+  decisionJustification,
+  formatDecisionDate,
+  isOpen,
+  matchesStatusFilter,
+  openCaseSiblings,
+  statusGroupOf,
+  statusOf,
+} from "@/lib/caseStatus";
+import { notifyDecisionsChanged, useDecisionsSync } from "@/lib/decisionSync";
 
 const CATEGORY_OPTIONS = [
   { value: "", label: "Toutes catégories" },
@@ -47,51 +60,29 @@ const CATEGORY_OPTIONS = [
   { value: "incoherence", label: "Incohérence" },
   { value: "outlier_iqr", label: "Atypique IQR" },
   { value: "outlier_iforest", label: "Atypique Isolation Forest" },
+  { value: "html_tags", label: "Balises HTML" },
+  { value: "invalid_date", label: "Dates invalides" },
 ];
 
-function decisionLabel(d: string): string {
-  if (d === "approve") return "Approuvé";
-  if (d === "ignore") return "Ignoré";
-  if (d === "reject") return "Rejeté";
-  return d;
-}
-
-function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString("fr-FR", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-  } catch {
-    return iso;
-  }
-}
-
-/** Affiche le commentaire humain sans la ligne technique corrected_value=… */
-function humanComment(comment?: string | null): string {
-  if (!comment) return "";
-  return comment
-    .split("\n")
-    .filter((line) => !line.startsWith("corrected_value="))
-    .join("\n")
-    .trim();
-}
-
-function correctedFromComment(comment?: string | null): string | null {
-  if (!comment) return null;
-  for (const line of comment.split("\n")) {
-    if (line.startsWith("corrected_value=")) return line.split("=", 1)[1] ?? null;
-  }
-  return null;
+/** Cartes « colonne entière » d'abord, puis par colonne et par ligne. */
+function sortAnomalies(list: Anomaly[]): Anomaly[] {
+  return [...list].sort((left, right) => {
+    const leftCol = left.row_index == null ? 0 : 1;
+    const rightCol = right.row_index == null ? 0 : 1;
+    if (leftCol !== rightCol) return leftCol - rightCol;
+    const byColumn = (left.column_name ?? "").localeCompare(right.column_name ?? "");
+    if (byColumn !== 0) return byColumn;
+    return (left.row_index ?? 0) - (right.row_index ?? 0);
+  });
 }
 
 function ValidationPageInner() {
   const searchParams = useSearchParams();
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
   const [analysisId, setAnalysisId] = useState("");
+  // Statuts, décisions et compteurs viennent du backend (source unique) : aucune décision
+  // n'est interprétée ou gardée localement.
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
-  const [decisions, setDecisions] = useState<Decision[]>([]);
-  /** Problèmes restants : l'export corrigé n'est proposé que lorsqu'il n'en reste aucun. */
   const [changes, setChanges] = useState<ChangesSummary | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("pending");
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -99,8 +90,10 @@ function ValidationPageInner() {
   const [correctedValue, setCorrectedValue] = useState("");
   const [applyToColumn, setApplyToColumn] = useState(true);
   const [selected, setSelected] = useState<string>("");
+  const [rejectOpen, setRejectOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [panelError, setPanelError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -119,79 +112,54 @@ function ValidationPageInner() {
       .finally(() => setLoading(false));
   }, [searchParams]);
 
+  /** Recharge statuts et compteurs depuis le backend (après décision, retour sur l'onglet…). */
+  async function refresh(id = analysisId) {
+    if (!id) return;
+    const [list, summary] = await Promise.all([getAnomalies(id), getChanges(id).catch(() => null)]);
+    setAnomalies(sortAnomalies(list));
+    setChanges(summary);
+  }
+
   useEffect(() => {
     if (!analysisId) return;
-    getChanges(analysisId)
-      .then(setChanges)
-      .catch(() => setChanges(null));
-    Promise.all([getAnomalies(analysisId), listDecisions(analysisId)])
-      .then(([a, d]) => {
-        setAnomalies(
-          a
-            .filter((x) => x.column_name)
-            .sort((left, right) => {
-              // Résumés colonne (sans ligne) d'abord — correction en une fois
-              const leftCol = left.row_index == null ? 0 : 1;
-              const rightCol = right.row_index == null ? 0 : 1;
-              if (leftCol !== rightCol) return leftCol - rightCol;
-              return (left.column_name ?? "").localeCompare(right.column_name ?? "");
-            }),
-        );
-        setDecisions(d);
+    Promise.all([getAnomalies(analysisId), getChanges(analysisId).catch(() => null)])
+      .then(([list, summary]) => {
+        setAnomalies(sortAnomalies(list));
+        setChanges(summary);
         const fromUrl = searchParams.get("anomalyId");
-        setSelected(fromUrl && a.some((x) => x.id === fromUrl) ? fromUrl : "");
+        const target = fromUrl ? list.find((x) => x.id === fromUrl) : undefined;
+        setSelected(target ? target.id : "");
         setJustification("");
         setCorrectedValue("");
         setMessage(null);
-        if (fromUrl && d.some((x) => x.anomaly_id === fromUrl)) {
-          setStatusFilter("decided");
-        } else if (fromUrl) {
-          setStatusFilter("pending");
-        }
+        // Anomalie ouverte depuis la page de résultats : on affiche le filtre de son statut.
+        if (target) setStatusFilter(statusGroupOf(statusOf(target)) ?? "all");
       })
       .catch((err: Error) => setError(err.message));
   }, [analysisId, searchParams]);
+
+  // Une décision prise sur la page de résultats (autre onglet) apparaît ici aussitôt.
+  useDecisionsSync(analysisId, () => {
+    refresh().catch(() => undefined);
+  });
 
   const selectedAnalysis = useMemo(
     () => analyses.find((a) => a.id === analysisId) ?? null,
     [analyses, analysisId],
   );
 
-  const decisionByAnomaly = useMemo(() => {
-    const map = new Map<string, Decision>();
-    for (const d of decisions) {
-      if (!d.anomaly_id || d.active === false) continue; // décision annulée : ignorée
-      // La dernière décision l'emporte ; « pending » = décision annulée → de nouveau à traiter.
-      if (d.decision === "pending") map.delete(d.anomaly_id);
-      else map.set(d.anomaly_id, d);
-    }
-    return map;
-  }, [decisions]);
-
-  const filtered = useMemo(() => {
-    return anomalies.filter((a) => {
-      const decided = decisionByAnomaly.has(a.id);
-      if (statusFilter === "pending" && decided) return false;
-      if (statusFilter === "decided" && !decided) return false;
-      if (categoryFilter && a.category !== categoryFilter) return false;
-      return true;
-    });
-  }, [anomalies, decisionByAnomaly, statusFilter, categoryFilter]);
-
-  const pendingCount = useMemo(
-    () => anomalies.filter((a) => !decisionByAnomaly.has(a.id)).length,
-    [anomalies, decisionByAnomaly],
-  );
-  const decidedCount = useMemo(
-    () => anomalies.filter((a) => decisionByAnomaly.has(a.id)).length,
-    [anomalies, decisionByAnomaly],
+  const filtered = useMemo(
+    () =>
+      anomalies.filter(
+        (a) => matchesStatusFilter(statusOf(a), statusFilter) && (!categoryFilter || a.category === categoryFilter),
+      ),
+    [anomalies, statusFilter, categoryFilter],
   );
 
   const selectedAnomaly = useMemo(
     () => anomalies.find((a) => a.id === selected) ?? null,
     [anomalies, selected],
   );
-  const selectedDecision = selected ? decisionByAnomaly.get(selected) : undefined;
 
   function selectAnomaly(id: string) {
     const next = selected === id ? "" : id;
@@ -200,56 +168,81 @@ function ValidationPageInner() {
     setCorrectedValue("");
     setMessage(null);
     setError(null);
+    setPanelError(null);
     const anomaly = anomalies.find((a) => a.id === next);
-    // Par défaut : toute la colonne si résumé colonne, ou manquant sur une colonne
+    // Par défaut : toute la colonne si carte « colonne entière » (même règle que la page de résultats).
     setApplyToColumn(
-      Boolean(
-        anomaly &&
-          anomaly.column_name &&
-          (anomaly.row_index == null || anomaly.category === "missing"),
-      ),
+      Boolean(anomaly && (anomaly.row_index == null || (anomaly.column_name && anomaly.category === "missing"))),
     );
   }
 
-  async function onDecide(decision: "approve" | "ignore" | "reject") {
-    if (!analysisId || !selected) {
+  async function onDecide(decision: "approve" | "ignore" | "reject", rejectText?: string, alsoApply?: string[]) {
+    if (!analysisId || !selectedAnomaly) {
       setError("Sélectionnez une anomalie.");
       return;
     }
-    if (!justification.trim()) {
-      setError(
-        "Indiquez une justification (ex. : GPS_LON / GPS_LAT retirés lors du protocole d’anonymisation).",
+    // Rejeter : justification obligatoire, saisie dans une fenêtre dédiée.
+    if (decision === "reject" && rejectText === undefined) {
+      setPanelError(null);
+      setRejectOpen(true);
+      return;
+    }
+    // Confirmer telle quelle une valeur qui viole une règle certaine : justification obligatoire.
+    if (
+      decision === "approve" &&
+      !correctedValue.trim() &&
+      !justification.trim() &&
+      selectedAnomaly.row_index != null &&
+      caseHasOpenError(selectedAnomaly)
+    ) {
+      setPanelError(
+        "Justification obligatoire : cette cellule viole une règle certaine. Saisissez une valeur corrigée ou justifiez la valeur.",
       );
       return;
     }
+    const comment = decision === "reject" ? rejectText : justification.trim();
     setError(null);
+    setPanelError(null);
     setSaving(true);
     try {
       const result = await createDecision(analysisId, {
-        anomaly_id: selected,
+        anomaly_id: selectedAnomaly.id,
         decision,
-        comment: justification.trim(),
-        corrected_value: decision === "approve" ? correctedValue || undefined : undefined,
+        comment: comment || undefined,
+        corrected_value: decision === "approve" ? correctedValue.trim() || undefined : undefined,
         decided_by: "agent_humain",
         apply_to_column: applyToColumn,
+        also_apply: decision === "reject" ? alsoApply : undefined,
       });
-      const d = await listDecisions(analysisId);
-      setDecisions(d);
-      getChanges(analysisId)
-        .then(setChanges)
-        .catch(() => undefined);
+      setRejectOpen(false);
+      await refresh();
+      notifyDecisionsChanged(analysisId);
       const extra =
-        (result.cascaded_count ?? 0) > 0
-          ? ` (+ ${result.cascaded_count} anomalie(s) de la même colonne)`
-          : "";
-      setMessage(
-        `Décision « ${decisionLabel(decision)} » enregistrée avec justification${extra}.`,
-      );
+        (result.cascaded_count ?? 0) > 0 ? ` (+ ${result.cascaded_count} anomalie(s) de la même colonne)` : "";
+      const label = STATUS_LABEL[result.status ?? (decision === "reject" ? "rejected" : decision === "ignore" ? "ignored" : "approved")];
+      setMessage(`Décision « ${label} » enregistrée${extra}. Elle apparaît aussi sur la page de résultats.`);
       setJustification("");
       setCorrectedValue("");
       setSelected("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Échec de la décision.");
+      setPanelError(err instanceof Error ? err.message : "Échec de la décision.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function onUndo(anomaly: Anomaly) {
+    if (!analysisId) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await undoDecision(analysisId, anomaly.id);
+      await refresh();
+      notifyDecisionsChanged(analysisId);
+      setMessage("Décision annulée : l’anomalie est de nouveau en attente (sur les deux pages).");
+      setSelected("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Échec de l’annulation.");
     } finally {
       setSaving(false);
     }
@@ -321,27 +314,27 @@ function ValidationPageInner() {
       </SectionCard>
 
       <SectionCard title="2. Anomalies à traiter">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter("pending");
-              setSelected("");
-            }}
-            className={`${chipBase} ${statusFilter === "pending" ? "bg-cta text-on-cta" : chipOff}`}
-          >
-            Pas encore validé ({pendingCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter("decided");
-              setSelected("");
-            }}
-            className={`${chipBase} ${statusFilter === "decided" ? "bg-primary text-on-primary" : chipOff}`}
-          >
-            Déjà validé ({decidedCount})
-          </button>
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrer par statut">
+          {STATUS_FILTERS.map((opt) => {
+            // Compteurs par cas, calculés par le backend : identiques à ceux de la page de résultats.
+            const count = changes ? (opt.value === "all" ? changes.cases.total : changes.cases[opt.value]) : null;
+            const on = statusFilter === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(opt.value);
+                  setSelected("");
+                }}
+                aria-pressed={on}
+                className={`${chipBase} ${on ? (opt.value === "pending" ? "bg-cta text-on-cta" : "bg-primary text-on-primary") : chipOff}`}
+              >
+                {opt.label}
+                {count != null ? <span className="tabular-nums">({count.toLocaleString("fr-FR")})</span> : null}
+              </button>
+            );
+          })}
           <select
             value={categoryFilter}
             onChange={(e) => {
@@ -349,6 +342,7 @@ function ValidationPageInner() {
               setSelected("");
             }}
             className={`${selectClass} sm:ml-auto`}
+            aria-label="Filtrer par catégorie"
           >
             {CATEGORY_OPTIONS.map((opt) => (
               <option key={opt.value || "all"} value={opt.value}>
@@ -357,60 +351,66 @@ function ValidationPageInner() {
             ))}
           </select>
         </div>
+        <p className="text-body-sm text-on-surface-variant">
+          Compteurs par cas (une cellule = un cas, même si plusieurs contrôles la signalent). Les décisions sont
+          partagées avec la page de résultats.
+        </p>
 
         <div className="flex max-h-[32rem] flex-col gap-3 overflow-y-auto pr-1">
           {filtered.map((a) => {
-            const decision = decisionByAnomaly.get(a.id);
-            const isOpen = selected === a.id;
+            const status = statusOf(a);
+            const decided = !isOpen(status);
+            const isOpenPanel = selected === a.id;
             const brief = explainAnomaly(a);
+            const comment = decisionJustification(a.decision_comment);
+            const needsJustification = a.row_index != null && !decided && caseHasOpenError(a);
             return (
               <div
                 key={a.id}
                 className={`rounded-tile border transition-colors ${
-                  isOpen ? "border-cta/50 bg-cta-soft" : "border-outline-variant bg-surface-lowest hover:bg-surface-low"
+                  isOpenPanel ? "border-cta/50 bg-cta-soft" : "border-outline-variant bg-surface-lowest hover:bg-surface-low"
                 }`}
               >
                 <button
                   type="button"
                   onClick={() => selectAnomaly(a.id)}
-                  aria-expanded={isOpen}
+                  aria-expanded={isOpenPanel}
                   className="flex w-full gap-3 px-4 py-3 text-left"
                 >
                   <span className="mt-1 text-on-surface-variant">
-                    <Icon name={isOpen ? "chevronDown" : "chevronRight"} className="h-4 w-4" />
+                    <Icon name={isOpenPanel ? "chevronDown" : "chevronRight"} className="h-4 w-4" />
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col gap-1.5">
                     <span className="flex flex-wrap items-center gap-2">
                       <Badge tone="info">{categoryLabel(a.category)}</Badge>
                       <SeverityBadge severity={a.severity} />
-                      {decision ? (
-                        <Badge tone="success">{decisionLabel(decision.decision)}</Badge>
-                      ) : (
-                        <Badge tone="neutral">à décider</Badge>
-                      )}
+                      <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge>
                       {a.row_index == null ? (
-                        <Badge tone="warning">colonne entière</Badge>
+                        <Badge tone="warning">{a.column_name ? "colonne entière" : "fichier entier"}</Badge>
                       ) : (
                         <span className="font-mono text-mono-sm text-on-surface-variant">
-                          ligne {(a.row_index ?? 0) + 1}
+                          {a.column_name ? `${a.column_name} · ` : ""}ligne {(a.row_index ?? 0) + 1}
                         </span>
                       )}
                     </span>
                     <span className="text-body text-on-surface">{a.explanation}</span>
-                    {decision ? (
+                    {decided && a.decided_at ? (
                       <span className="text-body-sm text-on-surface-variant">
-                        Validé le {formatDate(decision.created_at)}
-                        {humanComment(decision.comment)
-                          ? ` · ${humanComment(decision.comment).slice(0, 80)}${
-                              humanComment(decision.comment).length > 80 ? "…" : ""
-                            }`
-                          : ""}
+                        {STATUS_LABEL[status]} le {formatDecisionDate(a.decided_at)}
+                        {a.decided_by ? ` par ${a.decided_by}` : ""}
+                        {a.resolved_via ? ` · via ${a.resolved_via}` : ""}
+                        {comment ? ` · ${comment.slice(0, 80)}${comment.length > 80 ? "…" : ""}` : ""}
+                      </span>
+                    ) : null}
+                    {a.stale_decision ? (
+                      <span className="text-body-sm italic text-on-warning-container">
+                        La valeur a changé depuis la dernière décision : de nouveau à traiter.
                       </span>
                     ) : null}
                   </span>
                 </button>
 
-                {isOpen ? (
+                {isOpenPanel ? (
                   <div className="flex flex-col gap-4 border-t border-outline-variant px-4 py-4">
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                       <div className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-lowest p-3">
@@ -423,81 +423,107 @@ function ValidationPageInner() {
                       </div>
                     </div>
 
-                    {statusFilter === "decided" && decision ? (
-                      <dl className="grid grid-cols-1 gap-3 rounded-tile border border-outline-variant bg-surface-lowest p-4 text-body sm:grid-cols-2">
-                        <div>
-                          <dt className="text-label-sm uppercase text-on-surface-variant">Décision</dt>
-                          <dd className="text-on-surface">{decisionLabel(decision.decision)}</dd>
-                        </div>
-                        <div>
-                          <dt className="text-label-sm uppercase text-on-surface-variant">Date</dt>
-                          <dd className="text-on-surface">{formatDate(decision.created_at)}</dd>
-                        </div>
-                        <div>
-                          <dt className="text-label-sm uppercase text-on-surface-variant">Par</dt>
-                          <dd className="text-on-surface">{decision.decided_by}</dd>
-                        </div>
-                        {correctedFromComment(decision.comment) ? (
+                    {decided ? (
+                      <>
+                        <dl className="grid grid-cols-1 gap-3 rounded-tile border border-outline-variant bg-surface-lowest p-4 text-body sm:grid-cols-2">
                           <div>
-                            <dt className="text-label-sm uppercase text-on-surface-variant">Valeur corrigée</dt>
-                            <dd className="text-on-surface">{correctedFromComment(decision.comment)}</dd>
+                            <dt className="text-label-sm uppercase text-on-surface-variant">Statut</dt>
+                            <dd className="text-on-surface">{STATUS_LABEL[status]}</dd>
                           </div>
-                        ) : null}
-                        {humanComment(decision.comment) ? (
-                          <div className="sm:col-span-2">
-                            <dt className="text-label-sm uppercase text-on-surface-variant">Justification</dt>
-                            <dd className="text-on-surface">{humanComment(decision.comment)}</dd>
+                          <div>
+                            <dt className="text-label-sm uppercase text-on-surface-variant">Date</dt>
+                            <dd className="text-on-surface">{formatDecisionDate(a.decided_at) || "—"}</dd>
                           </div>
-                        ) : null}
-                        <div className="sm:col-span-2">
-                          <dt className="text-label-sm uppercase text-on-surface-variant">
-                            Empreinte SHA-256 (original)
-                          </dt>
-                          <dd className="break-all font-mono text-mono-sm text-on-surface">
-                            {selectedAnalysis?.sha256 ?? "—"}
-                          </dd>
-                        </div>
-                      </dl>
-                    ) : null}
-
-                    {statusFilter === "pending" && !decision ? (
-                      <div className="flex flex-col gap-4">
+                          <div>
+                            <dt className="text-label-sm uppercase text-on-surface-variant">Par</dt>
+                            <dd className="text-on-surface">{a.decided_by ?? "—"}</dd>
+                          </div>
+                          {a.decided_value != null ? (
+                            <div>
+                              <dt className="text-label-sm uppercase text-on-surface-variant">
+                                {status === "resolved_by_correction" ? "Valeur corrigée" : "Valeur au moment de la décision"}
+                              </dt>
+                              <dd className="text-on-surface">{a.decided_value}</dd>
+                            </div>
+                          ) : null}
+                          {comment ? (
+                            <div className="sm:col-span-2">
+                              <dt className="text-label-sm uppercase text-on-surface-variant">Justification</dt>
+                              <dd className="whitespace-pre-line text-on-surface">{comment}</dd>
+                            </div>
+                          ) : null}
+                        </dl>
                         <div>
-                          <label className={fieldLabel}>Justification de la validation (obligatoire)</label>
+                          <button type="button" disabled={saving} onClick={() => onUndo(a)} className={btnSecondary}>
+                            <Icon name="rotateCcw" className="h-4 w-4" />
+                            Annuler la décision
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex flex-col gap-4">
+                        {needsJustification ? (
+                          <p
+                            role="note"
+                            className="rounded-tile border border-warning/40 bg-warning-container px-3 py-2 text-body-sm text-on-warning-container"
+                          >
+                            ⚠ Cette cellule viole une règle certaine : pour l’approuver sans la corriger, une
+                            justification est obligatoire.
+                          </p>
+                        ) : null}
+                        <div>
+                          <label className={fieldLabel}>
+                            {needsJustification
+                              ? "Justification (obligatoire si vous confirmez la valeur sans la corriger)"
+                              : "Commentaire (facultatif — repris si vous rejetez)"}
+                          </label>
                           <textarea
                             value={justification}
-                            onChange={(e) => setJustification(e.target.value)}
+                            onChange={(e) => {
+                              setJustification(e.target.value);
+                              if (panelError) setPanelError(null);
+                            }}
                             rows={3}
-                            placeholder='Ex. : « GPS_LON et GPS_LAT ont été retirés lors de la soumission du protocole d’anonymisation, donc valider / ignorer. »'
-                            className={inputClass}
+                            aria-invalid={panelError ? true : undefined}
+                            placeholder='Ex. : « GPS_LON et GPS_LAT ont été retirés lors de la soumission du protocole d’anonymisation, donc valider. »'
+                            className={`${inputClass} ${panelError ? "border-danger ring-1 ring-danger" : ""}`}
                           />
+                          {panelError ? (
+                            <p role="alert" className="mt-1 text-body-sm text-danger">
+                              {panelError}
+                            </p>
+                          ) : null}
                         </div>
-                        <div className="max-w-xl">
-                          <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
-                          <input
-                            value={correctedValue}
-                            onChange={(e) => setCorrectedValue(e.target.value)}
-                            className={inputClass}
-                            placeholder="ex. Djibouti — ou laisser vide puis Ignorer (GPS anonymisé)"
-                          />
-                          <p className="mt-1 text-body-sm text-on-surface-variant">
-                            Appliquée à toutes les cellules manquantes de la colonne si l’option ci-dessous est
-                            cochée.
+                        {a.row_index == null && a.category === "html_tags" ? (
+                          <p className="text-body-sm text-on-surface-variant">
+                            <strong>Approuver</strong> retire les balises HTML de toutes les cellules de la colonne
+                            {a.column_name ? ` « ${a.column_name} »` : ""} (copie de travail uniquement).
                           </p>
-                        </div>
-                        <label className="flex items-start gap-2 text-body text-on-surface">
-                          <input
-                            type="checkbox"
-                            className="mt-1 accent-[#0b2e6b]"
-                            checked={applyToColumn}
-                            onChange={(e) => setApplyToColumn(e.target.checked)}
-                          />
-                          <span>
-                            <strong>Corriger / valider toute la colonne</strong>{" "}
-                            {selectedAnomaly?.column_name ? `« ${selectedAnomaly.column_name} »` : ""} en une
-                            seule fois (ex. GPS_LAT / GPS_LON manquants partout après anonymisation).
-                          </span>
-                        </label>
+                        ) : a.row_index == null && a.category !== "missing" ? null : (
+                          <div className="max-w-xl">
+                            <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
+                            <input
+                              value={correctedValue}
+                              onChange={(e) => setCorrectedValue(e.target.value)}
+                              className={inputClass}
+                              placeholder="ex. Djibouti"
+                            />
+                          </div>
+                        )}
+                        {a.row_index == null ? (
+                          <label className="flex items-start gap-2 text-body text-on-surface">
+                            <input
+                              type="checkbox"
+                              className="mt-1 accent-[#0b2e6b]"
+                              checked={applyToColumn}
+                              onChange={(e) => setApplyToColumn(e.target.checked)}
+                            />
+                            <span>
+                              <strong>Corriger / valider toute la colonne</strong>{" "}
+                              {a.column_name ? `« ${a.column_name} »` : ""} en une seule fois.
+                            </span>
+                          </label>
+                        ) : null}
                         <div className="flex flex-wrap gap-2">
                           <button type="button" disabled={saving} onClick={() => onDecide("approve")} className={btnPrimary}>
                             Approuver
@@ -508,9 +534,10 @@ function ValidationPageInner() {
                           <button type="button" disabled={saving} onClick={() => onDecide("ignore")} className={btnSecondary}>
                             Ignorer
                           </button>
+                          {saving ? <span className="self-center text-body-sm text-on-surface-variant">Enregistrement…</span> : null}
                         </div>
                       </div>
-                    ) : null}
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -519,30 +546,27 @@ function ValidationPageInner() {
           {filtered.length === 0 ? (
             <p className="rounded-tile border border-dashed border-outline-variant px-4 py-8 text-center text-body text-on-surface-variant">
               Aucune anomalie pour ces filtres
-              {statusFilter === "pending" ? " (tout est déjà validé)." : "."}
+              {statusFilter === "pending" ? " (tout est traité)." : "."}
             </p>
           ) : null}
         </div>
-
-        {selectedAnomaly && statusFilter === "pending" && !selectedDecision ? (
-          <p className="text-body-sm text-on-surface-variant">
-            Anomalie sélectionnée : {selectedAnomaly.column_name} · ligne {(selectedAnomaly.row_index ?? 0) + 1}
-          </p>
-        ) : null}
       </SectionCard>
 
       <SectionCard title="3. Générer la copie corrigée">
         <p className="text-body text-on-surface-variant">
-          Applique uniquement les décisions <strong className="text-on-surface">Approuver</strong> sur une copie
-          dans <code className="font-mono text-mono-sm">data/exports/</code>. L’original n’est jamais modifié.
+          Applique les décisions sur une copie dans <code className="font-mono text-mono-sm">data/exports/</code>.
+          L’original n’est jamais modifié.
         </p>
         <form onSubmit={onApply} className="flex flex-wrap items-center justify-between gap-4">
           <p className="text-body-sm tabular-nums text-on-surface-variant">
-            Décisions enregistrées : <strong className="text-on-surface">{decisions.length}</strong>
+            Cas traités :{" "}
+            <strong className="text-on-surface">
+              {changes ? `${changes.cases.treated.toLocaleString("fr-FR")} / ${changes.cases.total.toLocaleString("fr-FR")}` : "—"}
+            </strong>
           </p>
           {changes && !changes.ready ? (
             <p className="text-body-sm text-on-surface-variant">
-              Export disponible quand toutes les anomalies sont traitées —{" "}
+              Fichier corrigé disponible quand tout est traité —{" "}
               <strong className="tabular-nums text-on-surface">{changes.remaining_total.toLocaleString("fr-FR")}</strong>{" "}
               problème(s) restant(s).
             </p>
@@ -553,6 +577,30 @@ function ValidationPageInner() {
           </button>
         </form>
       </SectionCard>
+
+      {rejectOpen && selectedAnomaly ? (
+        <JustificationDialog
+          mode="reject"
+          title={`Rejeter l’anomalie — ${categoryLabel(selectedAnomaly.category)}${
+            selectedAnomaly.row_index != null ? `, ligne ${selectedAnomaly.row_index + 1}` : ""
+          }`}
+          description="Rejeter signifie que ce n’est pas une erreur (faux positif). La justification est conservée dans le journal."
+          initialText={justification}
+          busy={saving}
+          error={panelError}
+          checklist={openCaseSiblings(selectedAnomaly).map((d) => ({
+            id: d.anomaly_id,
+            label: categoryLabel(d.category),
+            checked: d.severity !== "error",
+          }))}
+          checklistTitle="Rejeter aussi les autres contrôles de cette cellule :"
+          onCancel={() => {
+            setRejectOpen(false);
+            setPanelError(null);
+          }}
+          onConfirm={(text, checkedIds) => onDecide("reject", text, checkedIds)}
+        />
+      ) : null}
     </AppShell>
   );
 }

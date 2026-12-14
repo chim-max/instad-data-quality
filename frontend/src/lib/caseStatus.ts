@@ -65,3 +65,51 @@ export function rowGroupOf(a: Anomaly): RowGroup {
   if (s === "rejected") return "false_positive";
   return "resolved";
 }
+
+/**
+ * Filtre de statut commun à la page de résultats (section F) et à la page Validation.
+ * Valider → Résolu, Rejeter → Rejeté, Ignorer → Ignoré : les trois quittent « En attente ».
+ */
+export type StatusGroup = "pending" | "resolved" | "rejected" | "ignored";
+export type StatusFilter = StatusGroup | "all";
+
+export const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
+  { value: "pending", label: "En attente / à traiter" },
+  { value: "resolved", label: "Résolus" },
+  { value: "rejected", label: "Rejetés" },
+  { value: "ignored", label: "Ignorés" },
+  { value: "all", label: "Tous" },
+];
+
+export function statusGroupOf(s: AnomalyStatus): StatusGroup | null {
+  if (isOpen(s)) return "pending";
+  if (s === "ignored") return "ignored";
+  if (s === "rejected") return "rejected";
+  if (isResolved(s)) return "resolved";
+  return null; // obsolète
+}
+
+export function matchesStatusFilter(s: AnomalyStatus, filter: StatusFilter): boolean {
+  const group = statusGroupOf(s);
+  return group !== null && (filter === "all" || group === filter);
+}
+
+/** Date d'une décision, au format français. */
+export function formatDecisionDate(iso?: string | null): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" });
+  } catch {
+    return iso;
+  }
+}
+
+/** Justification saisie, sans la ligne technique « corrected_value=… ». */
+export function decisionJustification(comment?: string | null): string {
+  if (!comment) return "";
+  return comment
+    .split("\n")
+    .filter((line) => !line.startsWith("corrected_value="))
+    .join("\n")
+    .trim();
+}

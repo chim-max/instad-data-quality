@@ -46,13 +46,16 @@ import {
   undoDecision,
 } from "@/lib/api";
 import {
+  STATUS_FILTERS,
   STATUS_LABEL,
   STATUS_TONE,
+  StatusFilter,
   caseHasOpenError,
   isOpen,
-  isResolved as isResolvedStatus,
+  matchesStatusFilter,
   openCaseSiblings,
 } from "@/lib/caseStatus";
+import { notifyDecisionsChanged, useDecisionsSync } from "@/lib/decisionSync";
 import { actionLabel, explainAnomaly } from "@/lib/anomalyExplain";
 
 const SECTIONS = [
@@ -96,7 +99,8 @@ export default function AnalysisDetailPage() {
   /** Fenêtre « Rejeter » de la section F (justification obligatoire). */
   const [rejectOpen, setRejectOpen] = useState(false);
   /** Anomalies approuvées / rejetées masquées par défaut ; les ignorées restent visibles. */
-  const [showResolved, setShowResolved] = useState(false);
+  // Même filtre de statut que la page Validation ; par défaut : en attente / à traiter.
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("pending");
   /** Incrémenté après chaque décision / correction : la section E relit les lignes corrigées. */
   const [dataVersion, setDataVersion] = useState(0);
   /** Score recalculé sur la copie de travail (après décisions / corrections). */
@@ -153,6 +157,17 @@ export default function AnalysisDetailPage() {
     setDataVersion((v) => v + 1);
   }
 
+  /** Après une décision prise ici : rechargement puis avis à la page Validation (autre onglet). */
+  async function refreshAndNotify() {
+    await refreshStatuses();
+    if (id) notifyDecisionsChanged(id);
+  }
+
+  // Une décision prise sur la page Validation (autre onglet) apparaît ici aussitôt.
+  useDecisionsSync(id, () => {
+    refreshStatuses().catch(() => undefined);
+  });
+
   /** « Annuler toutes les corrections » : la copie de travail redevient le fichier importé. */
   async function resetAll() {
     if (!id) return;
@@ -165,7 +180,7 @@ export default function AnalysisDetailPage() {
     setResetting(true);
     try {
       const result = await resetCorrections(id);
-      await refreshStatuses();
+      await refreshAndNotify();
       showToast(result.message);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Échec de l’annulation.", "error");
@@ -227,16 +242,18 @@ export default function AnalysisDetailPage() {
   }, [analysis, allAnomalies]);
   const statusOf = (a: Anomaly): AnomalyStatus => statusById.get(a.id) ?? a.status ?? "pending";
 
-  // Compteurs de la section D : anomalies restant à traiter.
+  // Compteurs de la section D : cas en attente / traités, calculés par le backend (mêmes
+  // chiffres que la page Validation) ; repli sur la liste tant que le résumé n'est pas chargé.
   const counters = useMemo(() => {
     const list = allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? []);
     const pending = list.filter((a) => isOpen(a.status ?? "pending"));
     return {
-      pending: pending.length,
+      pending: changes ? changes.cases.pending : pending.length,
       pendingErrors: pending.filter((a) => a.severity === "error").length,
-      decided: list.length - pending.length,
+      decided: changes ? changes.cases.treated : list.length - pending.length,
+      total: changes ? changes.cases.total : list.length,
     };
-  }, [allAnomalies, analysis]);
+  }, [allAnomalies, analysis, changes]);
 
   function openValidate(anomalyId: string) {
     const anomaly = anomalies.find((a) => a.id === anomalyId);
@@ -286,7 +303,7 @@ export default function AnalysisDetailPage() {
         also_apply: decision === "reject" ? alsoApply : undefined,
       });
       setRejectOpen(false);
-      await refreshStatuses();
+      await refreshAndNotify();
       const extra =
         (result.cascaded_count ?? 0) > 0
           ? ` (+ ${result.cascaded_count} sur la même colonne)`
@@ -301,7 +318,9 @@ export default function AnalysisDetailPage() {
           : decision === "reject"
             ? "Rejeté"
             : "Ignoré";
-      const hidden = decision !== "ignore" && !showResolved ? " L’anomalie est masquée (voir « Afficher les anomalies traitées »)." : "";
+      const target = decision === "reject" ? "Rejetés" : decision === "ignore" ? "Ignorés" : "Résolus";
+      const hidden =
+        statusFilter === "pending" ? ` Elle quitte la liste « En attente » (filtre « ${target} »).` : "";
       showToast(`Décision « ${label} » enregistrée${extra}.${hidden}`);
       setValidateId(null);
       setJustification("");
@@ -318,7 +337,7 @@ export default function AnalysisDetailPage() {
     setSavingDecision(true);
     try {
       await undoDecision(id, anomalyId);
-      await refreshStatuses();
+      await refreshAndNotify();
       showToast("Décision annulée : l’anomalie est de nouveau en attente.");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Échec de l’annulation.", "error");
@@ -362,14 +381,11 @@ export default function AnalysisDetailPage() {
     return Object.values(analysis.profile.missing_by_column).filter((n) => n > 0).length;
   }, [analysis]);
 
-  // Anomalies traitées (corrigées, confirmées, rejetées, supprimées) : masquées sauf sur demande.
-  const isResolved = (a: Anomaly) => isResolvedStatus(statusById.get(a.id) ?? a.status ?? "pending");
-  const hiddenResolved = showResolved ? 0 : anomalies.filter(isResolved).length;
-
+  // Filtre de statut commun avec la page Validation : En attente / Résolus / Rejetés / Ignorés / Tous.
   const visibleAnomalies = useMemo(() => {
     const term = search.trim().toLowerCase();
     return anomalies.filter((a) => {
-      if (!showResolved && isResolvedStatus(statusById.get(a.id) ?? a.status ?? "pending")) return false;
+      if (!matchesStatusFilter(statusById.get(a.id) ?? a.status ?? "pending", statusFilter)) return false;
       if (severity !== "all" && a.severity !== severity) return false;
       if (!term) return true;
       const haystack = [
@@ -383,7 +399,7 @@ export default function AnalysisDetailPage() {
         .toLowerCase();
       return haystack.includes(term);
     });
-  }, [anomalies, severity, search, showResolved, statusById]);
+  }, [anomalies, severity, search, statusFilter, statusById]);
 
   const fileType = analysis
     ? analysis.source_format === "sav" || analysis.original_filename.toLowerCase().endsWith(".sav")
@@ -649,10 +665,10 @@ export default function AnalysisDetailPage() {
                 <div>
                   <p className="text-body text-on-surface">Anomalies listées</p>
                   <p className="text-body-sm tabular-nums text-on-surface-variant">
-                    {counters.decided} traitée(s) sur {analysis.anomaly_count}
+                    {counters.decided} cas traité(s) sur {counters.total}
                   </p>
                 </div>
-                <span className="text-label tabular-nums text-primary">{counters.pending} en attente</span>
+                <span className="text-label tabular-nums text-primary">{counters.pending} cas en attente</span>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
                 <div>
@@ -674,7 +690,7 @@ export default function AnalysisDetailPage() {
             anomalies={allAnomalies.length > 0 ? allAnomalies : analysis.anomalies}
             flashRow={flashRow}
             dataVersion={dataVersion}
-            onChanged={refreshStatuses}
+            onChanged={refreshAndNotify}
             remaining={changes ? changes.remaining_total : null}
           />
 
@@ -685,7 +701,7 @@ export default function AnalysisDetailPage() {
                 <h2 className="text-headline text-primary">F. Liste des anomalies</h2>
                 <p className="text-body tabular-nums text-on-surface-variant">
                   {visibleAnomalies.length} anomalie(s) affichée(s)
-                  {hiddenResolved > 0 ? ` · ${hiddenResolved} traitée(s) masquée(s)` : " · prêtes pour validation humaine"}
+                  {changes ? ` · ${changes.cases.pending.toLocaleString("fr-FR")} cas en attente` : ""}
                 </p>
               </div>
               <div className="w-full sm:w-64">
@@ -731,13 +747,24 @@ export default function AnalysisDetailPage() {
                 />
               </div>
               <label className="flex items-center gap-2 text-body-sm text-on-surface">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 accent-[#0b2e6b]"
-                  checked={showResolved}
-                  onChange={(e) => setShowResolved(e.target.checked)}
-                />
-                Afficher les anomalies traitées
+                <span>Statut</span>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                  className={selectClass}
+                  aria-label="Filtrer par statut"
+                >
+                  {STATUS_FILTERS.map((opt) => {
+                    // Mêmes compteurs (par cas) que la page Validation.
+                    const count = changes ? (opt.value === "all" ? changes.cases.total : changes.cases[opt.value]) : null;
+                    return (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                        {count != null ? ` (${count.toLocaleString("fr-FR")})` : ""}
+                      </option>
+                    );
+                  })}
+                </select>
               </label>
               <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrer par sévérité">
                 <button type="button" onClick={() => setSeverity("all")} className={`${chipBase} ${severity === "all" ? chipOn : chipOff}`}>

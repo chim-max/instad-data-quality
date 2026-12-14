@@ -25,6 +25,12 @@ export interface Anomaly {
   resolved_via?: string | null;
   /** Une décision existait mais la valeur a changé depuis : de nouveau à traiter. */
   stale_decision?: boolean;
+  /** Décision en vigueur (absente si en attente), lue en base : identique sur toutes les pages. */
+  decided_at?: string | null;
+  decided_by?: string | null;
+  decision_comment?: string | null;
+  /** Valeur de la cellule au moment de la décision (valeur corrigée si Valider avec correction). */
+  decided_value?: string | null;
 }
 
 export interface CaseDetector {
@@ -336,7 +342,19 @@ export interface RemainingIssue {
   severity: Severity;
 }
 
+/** Compteurs par cas (cellule ou carte « colonne entière »), calculés par le backend. */
+export interface CaseCounts {
+  pending: number;
+  resolved: number;
+  rejected: number;
+  ignored: number;
+  treated: number;
+  total: number;
+}
+
 export interface ChangesSummary {
+  /** Cas en attente / résolus / rejetés / ignorés : mêmes compteurs sur les deux pages. */
+  cases: CaseCounts;
   /** Vide = plus rien à traiter : le fichier corrigé peut être téléchargé. */
   remaining: RemainingIssue[];
   remaining_total: number;

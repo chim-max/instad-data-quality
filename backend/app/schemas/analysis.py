@@ -56,6 +56,12 @@ class AnomalyOut(BaseModel):
     resolved_via: str | None = None
     # Une décision existait mais la valeur de la cellule a changé depuis : de nouveau à traiter
     stale_decision: bool = False
+    # Décision en vigueur (absente si en attente) : date, auteur, justification et valeur
+    # de la cellule au moment de la décision.
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    decision_comment: str | None = None
+    decided_value: str | None = None
 
 
 class ScoreBreakdown(BaseModel):
