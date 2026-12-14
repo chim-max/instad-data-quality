@@ -40,6 +40,9 @@ class Analysis(Base):
     profile_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     dictionary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     preview_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Colonne identifiant détectée automatiquement et la raison (« nom » ou « unicité »).
+    id_column: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    id_column_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     anomalies: Mapped[list[Anomaly]] = relationship(

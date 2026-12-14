@@ -104,6 +104,9 @@ class AnalysisSummary(BaseModel):
     anomaly_count: int = 0
     error_count: int = 0
     to_verify_count: int = 0
+    # Colonne identifiant détectée automatiquement (None = aucune) et méthode : « nom » / « unicité ».
+    id_column: str | None = None
+    id_column_reason: str | None = None
 
 
 class SpssVariable(BaseModel):

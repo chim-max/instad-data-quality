@@ -377,7 +377,13 @@ export function DatasetPreview({
     }
     return editable;
   }
-  const draftOf = (idx: number, col: string) => (drafts[draftKey(idx, col)] ?? "").trim();
+  /** Valeur proposée par le détecteur (ex. texte sans balises HTML), pré-remplie dans la cellule. */
+  function suggestionOf(idx: number, col: string): string | undefined {
+    const mark = marks.get(idx);
+    const hit = mark ? pendingOf(mark).find((a) => a.column_name === col && typeof a.extra?.suggested === "string") : undefined;
+    return hit ? String(hit.extra?.suggested) : undefined;
+  }
+  const draftOf = (idx: number, col: string) => (drafts[draftKey(idx, col)] ?? suggestionOf(idx, col) ?? "").trim();
   const missingEmpty = (idx: number, mark: Mark) =>
     [...editableOf(mark).entries()].some(([col, kind]) => kind === "missing" && !draftOf(idx, col));
   const hasDraft = (idx: number, mark: Mark) => [...editableOf(mark).keys()].some((col) => draftOf(idx, col) !== "");
@@ -937,7 +943,7 @@ export function DatasetPreview({
                             )}
                             {kind === "value" ? (
                               <input
-                                value={drafts[key] ?? ""}
+                                value={drafts[key] ?? suggestionOf(idx, col) ?? ""}
                                 onChange={(e) => setDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
                                 placeholder="Valeur corrigée"
                                 aria-label={`Valeur corrigée (facultative), ligne ${idx + 1}, colonne ${col}`}

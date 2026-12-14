@@ -243,6 +243,29 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
       };
     }
 
+    case "html_tags": {
+      const suggested = extra.suggested != null ? String(extra.suggested) : null;
+      return {
+        pourquoi: `À la ${L}, ${c} contient du code HTML (« ${val} ») : reste d’une saisie web ou d’un copier-coller, pas une réponse de l’enquêté.`,
+        methode: `Recherche de balises (<b>, </p>, <br/>…) et d’entités (&amp;, &#39;…) par expression régulière dans les cellules de texte.`,
+        impact: `Les balises faussent les comptages de modalités et s’affichent telles quelles dans les tableaux publiés.`,
+        action: suggested
+          ? `Remplacer par le texte nettoyé « ${suggested} » (proposé dans la cellule), ou rejeter si le HTML est voulu.`
+          : `Retirer les balises de ${c} à la ${L}.`,
+      };
+    }
+
+    case "invalid_date": {
+      const problem = extra.problem ? String(extra.problem) : "invalide";
+      return {
+        pourquoi: `À la ${L}, ${c} vaut « ${val} » : date ${problem}.`,
+        methode: `Lecture de la date (format AAAA-MM-JJ puis JJ/MM/AAAA) ; refus des dates impossibles (31/02), antérieures à 1900 ou postérieures à aujourd’hui.`,
+        impact: `Âges, durées et périodes de collecte calculés à partir de ${c} seront faux pour cet enregistrement.`,
+        action: `Saisir la date correcte d’après le questionnaire, ou rejeter si la valeur est vérifiée.`,
+      };
+    }
+
+    case "format_summary":
     case "validity_summary":
     case "coherence_summary":
     case "outlier_summary":

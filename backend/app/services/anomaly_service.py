@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -23,6 +25,41 @@ class DetectedAnomaly:
     proposed_action: ProposedAction = "verify"
     method: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+# Noms usuels d'une colonne identifiant (comparés sans accents, en minuscules, « _ » pour séparateur).
+ID_NAMES = {
+    "id", "identifiant", "identifier", "uid", "uuid", "numseq", "id_menage", "idmenage",
+    "id_individu", "id_ind", "id_enquete", "code_id", "matricule", "numero", "num", "key", "cle",
+}
+
+
+def _norm_name(name: object) -> str:
+    text = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode().lower().strip()
+    return re.sub(r"[\s\-.]+", "_", text)
+
+
+def detect_id_column(df: pd.DataFrame) -> tuple[str | None, str | None]:
+    """Colonne identifiant détectée automatiquement.
+
+    1) nom évocateur (id, identifiant, id_menage, uid, …, « id_… » ou « …_id ») ;
+    2) sinon, première colonne entière ou texte dont 100 % des valeurs sont présentes et uniques.
+    Renvoie (colonne, raison) avec raison « nom » ou « unicité », ou (None, None).
+    """
+    for col in df.columns:
+        name = _norm_name(col)
+        if name in ID_NAMES or name.startswith("id_") or name.endswith("_id"):
+            return str(col), "nom"
+    if len(df) < 2:
+        return None, None
+    for col in df.columns:
+        series = df[col]
+        if not (pd.api.types.is_integer_dtype(series) or pd.api.types.is_string_dtype(series)
+                or pd.api.types.is_object_dtype(series)):
+            continue  # une mesure décimale ou une date n'est pas un identifiant
+        if series.notna().all() and series.is_unique:
+            return str(col), "unicité"
+    return None, None
 
 
 class AnomalyService:

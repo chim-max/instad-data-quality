@@ -24,10 +24,11 @@ from app.schemas.analysis import (
     ScoreBreakdown,
     SpssDictionary,
 )
-from app.services.anomaly_service import AnomalyService
+from app.services.anomaly_service import AnomalyService, detect_id_column
 from app.services.coherence_service import CoherenceService
 from app.services.correction_service import CorrectionService
 from app.services.file_service import FileService
+from app.services.format_service import FormatService
 from app.services.outlier_service import OutlierService
 from app.services.profiling_service import ProfilingService
 from app.services.report_service import ReportService
@@ -46,6 +47,7 @@ class AnalysisService:
         self.anomalies = AnomalyService()
         self.validation = ValidationService()
         self.coherence = CoherenceService()
+        self.formats = FormatService()
         self.yaml_rules = YamlRulesService()
         self.outliers = OutlierService(
             max_if_rows=getattr(settings, "outlier_max_if_rows", 4000),
@@ -58,22 +60,23 @@ class AnalysisService:
         self.cases = self.corrections.cases
         self.reports = ReportService(settings, db)
 
-    async def create_from_upload(self, upload: UploadFile, id_column: str | None = "identifiant") -> AnalysisDetail:
+    async def create_from_upload(self, upload: UploadFile, id_column: str | None = None) -> AnalysisDetail:
         stored = await self.files.save_upload(upload)
         loaded = self.files.load_dataset(stored.working_path)
         df = loaded.dataframe
 
-        # Prefer configured id column if present
-        if id_column and id_column not in df.columns:
-            id_column = None
-        # SPSS surveys often use NUMSEQ
-        if id_column is None and "NUMSEQ" in df.columns:
-            id_column = "NUMSEQ"
+        # Colonne identifiant : celle demandée si elle existe, sinon détection automatique
+        # (nom évocateur — id, identifiant, id_menage, NUMSEQ… — ou valeurs 100 % uniques).
+        if id_column and id_column in df.columns:
+            id_reason: str | None = "choisie"
+        else:
+            id_column, id_reason = detect_id_column(df)
 
         profile = self.profiling.profile(df)
         detected = self.anomalies.detect_all(df, id_column=id_column)
         detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
         detected.extend(self.coherence.detect_all(df))
+        detected.extend(self.formats.detect_all(df))  # balises HTML, dates invalides
         detected.extend(self.yaml_rules.detect_all(df))
         # Prefer YAML-guided columns for outliers when configured
         preferred = self.yaml_rules.preferred_iqr_columns()
@@ -105,6 +108,8 @@ class AnalysisService:
                 loaded.dictionary.model_dump_json() if loaded.dictionary is not None else None
             ),
             preview_json=json.dumps(preview, ensure_ascii=False),
+            id_column=id_column,
+            id_column_reason=id_reason,
         )
         self.db.add(analysis)
 
@@ -310,6 +315,8 @@ class AnalysisService:
             anomaly_count=len(anomalies),
             error_count=sum(1 for a in anomalies if a.severity == "error"),
             to_verify_count=sum(1 for a in anomalies if a.severity == "to_verify"),
+            id_column=row.id_column,
+            id_column_reason=row.id_column_reason,
         )
 
     def _to_detail(

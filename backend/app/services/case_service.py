@@ -24,6 +24,7 @@ import json
 import math
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -36,11 +37,12 @@ from app.models.analysis import Analysis, Anomaly, Correction, Decision
 from app.schemas.analysis import DatasetProfile, ScoreBreakdown, SpssDictionary
 from app.services.anomaly_service import AnomalyService, DetectedAnomaly
 from app.services.coherence_service import CoherenceService
+from app.services.format_service import FormatService
 from app.services.outlier_service import OutlierService
 from app.services.profiling_service import ProfilingService
 from app.services.scoring_service import ScoringService
 from app.services.validation_service import ValidationService
-from app.services.working_copy_service import _EFFECTIVE_CACHE, WorkingCopyService
+from app.services.working_copy_service import _EFFECTIVE_CACHE, WorkingCopyService, cached_working_frame
 from app.services.yaml_rules_service import YamlRulesService
 
 OPEN = {"pending", "to_reevaluate"}
@@ -48,7 +50,9 @@ RESOLVED = {"resolved_by_correction", "value_confirmed", "resolved_row_deleted",
 # Résolutions par décision humaine sans changement de valeur (comptent pour le score).
 HUMAN_CLOSED = {"value_confirmed", "rejected", "approved"}
 LEGACY_STATUS = {"approve": "approved", "reject": "rejected", "ignore": "ignored", "pending": "pending"}
-SUMMARY_CATEGORIES = {"coherence_summary", "validity_summary", "rules_summary", "outlier_summary"}
+SUMMARY_CATEGORIES = {"coherence_summary", "validity_summary", "rules_summary", "outlier_summary", "format_summary"}
+# Contrôles de format : comptent dans la dimension « validité » du score.
+FORMAT_CATEGORIES = {"html_tags", "invalid_date"}
 ROW_LEVEL_CATEGORIES = {"outlier_iforest", "duplicate"}
 
 CATEGORY_LABELS = {
@@ -60,6 +64,8 @@ CATEGORY_LABELS = {
     "outlier_iqr": "Atypique (IQR)",
     "outlier_iforest": "Atypique (Isolation Forest)",
     "rule_violation": "Règle métier",
+    "html_tags": "Balises HTML",
+    "invalid_date": "Date invalide",
 }
 
 
@@ -126,6 +132,7 @@ class CaseService:
         self.missing = AnomalyService()
         self.validation = ValidationService()
         self.coherence = CoherenceService()
+        self.formats = FormatService()
         self.yaml_rules = YamlRulesService()
         self.outliers = OutlierService(
             max_if_rows=getattr(settings, "outlier_max_if_rows", 4000),
@@ -466,6 +473,9 @@ class CaseService:
                 dictionary = None
 
         rows = sorted({r for r, _ in batch.corrected_cells})
+        # Colonnes de dates figées à l'analyse initiale (une seule ligne ne suffit pas à les deviner).
+        fmt_info = summary.get("format_summary")
+        date_cols = list(fmt_info.get("date_columns") or []) if fmt_info else None
         # --- détecteurs de ligne (Isolation Forest, doublons), une seule fois pour le lot
         if_flagged: set[int] | None = None
         if_info = summary.get("outlier_iforest") or next(
@@ -491,6 +501,7 @@ class CaseService:
             candidates += self.missing.detect_missing(one)
             candidates += self.validation.validate(one, dictionary=dictionary)
             candidates += self.coherence.detect_all(one)
+            candidates += self.formats.detect_all(one, date_columns=date_cols)
             candidates += self.yaml_rules.detect_all(one)
             for det in candidates:
                 if det.category in SUMMARY_CATEGORIES or det.column_name != column:
@@ -746,7 +757,11 @@ class CaseService:
         has_activity = (
             self.db.query(Decision.id).filter(Decision.analysis_id == analysis.id, Decision.active.is_(True)).first()
             or self.db.query(Correction.seq)
-            .filter(Correction.analysis_id == analysis.id, Correction.active.is_(True), Correction.kind != "decision")
+            .filter(
+                Correction.analysis_id == analysis.id,
+                Correction.active.is_(True),
+                Correction.kind.notin_(("decision", "undo", "reset")),
+            )
             .first()
         )
         if not has_activity or initial is None:
@@ -762,6 +777,11 @@ class CaseService:
         detected: list[DetectedAnomaly] = []
         detected += self.validation.validate(view, dictionary=dictionary)
         detected += self.coherence.detect_all(view)
+        initial_fmt = next(
+            (_extra(a) for a in self._anomalies(analysis.id) if a.category == "format_summary"), None
+        )
+        if initial_fmt is not None:  # anciennes analyses : pas de contrôle de format
+            detected += self.formats.detect_all(view, date_columns=list(initial_fmt.get("date_columns") or []))
 
         anomalies = self._anomalies(analysis.id)
         states = self.states(analysis, anomalies)
@@ -784,6 +804,11 @@ class CaseService:
                 det.extra["invalid_cells"] = max(
                     0, int(det.extra.get("invalid_cells") or 0) - human.get("invalid_domain", 0)
                 )
+            if det.category == "format_summary":
+                det.extra["invalid_cells"] = max(
+                    0,
+                    int(det.extra.get("invalid_cells") or 0) - sum(human.get(c, 0) for c in FORMAT_CATEGORIES),
+                )
         for a in anomalies:
             if a.row_index is not None or a.category not in {"outlier_iqr", "outlier_iforest", "outlier_summary"}:
                 continue
@@ -803,3 +828,136 @@ class CaseService:
             )
         return self.scoring.compute(profile, detected)
 
+
+    # ============================================================ résumé / remise à zéro
+    def changes_summary(self, analysis: Analysis) -> dict[str, Any]:
+        """« Résumé des modifications » : Avant → Après de la copie de travail.
+
+        Lignes supprimées, cellules corrigées (par colonne) et anomalies traitées par catégorie.
+        Calculé sur la copie de travail effective ; l'original n'est jamais lu ici.
+        """
+        df, deleted = self.working.effective(analysis)
+        base = cached_working_frame(self.working.files, Path(analysis.working_path))
+        entries = (
+            self.db.query(Correction)
+            .filter(
+                Correction.analysis_id == analysis.id,
+                Correction.active.is_(True),
+                Correction.kind.in_(("cell", "fill_column")),
+            )
+            .all()
+        )
+        changed: set[tuple[int, str]] = set()
+        for entry in entries:
+            col = entry.column_name
+            if not col or col not in df.columns:
+                continue
+            if entry.kind == "cell" and entry.row_index is not None and 0 <= entry.row_index < len(df):
+                changed.add((entry.row_index, col))
+            elif entry.kind == "fill_column":
+                filled = base[col].isna().to_numpy() & df[col].notna().to_numpy()
+                changed.update((int(i), col) for i in np.flatnonzero(filled))
+        by_column: dict[str, int] = {}
+        cells = 0
+        for row, col in changed:
+            if row in deleted:
+                continue
+            before = canon(base.iloc[row, base.columns.get_loc(col)])
+            after = canon(df.iloc[row, df.columns.get_loc(col)])
+            if before != after:
+                cells += 1
+                by_column[col] = by_column.get(col, 0) + 1
+
+        anomalies = self._anomalies(analysis.id)
+        states = self.states(analysis, anomalies)
+        groups = {
+            "resolved_by_correction": "corrected",
+            "resolved_row_deleted": "rows_deleted",
+            "value_confirmed": "confirmed",
+            "approved": "confirmed",
+            "rejected": "rejected",
+            "ignored": "ignored",
+            "pending": "open",
+            "to_reevaluate": "open",
+        }
+        by_category: dict[str, dict[str, Any]] = {}
+        for a in anomalies:
+            if a.row_index is None:
+                continue
+            key = groups.get(states[a.id].status)
+            if key is None:  # obsolète
+                continue
+            item = by_category.setdefault(
+                a.category,
+                {
+                    "category": a.category,
+                    "label": category_label(a.category),
+                    "corrected": 0,
+                    "rows_deleted": 0,
+                    "confirmed": 0,
+                    "rejected": 0,
+                    "ignored": 0,
+                    "open": 0,
+                },
+            )
+            item[key] += 1
+        rows_before = int(analysis.row_count or len(df))
+        removed = len([i for i in deleted if 0 <= i < len(df)])
+        has_changes = bool(
+            self.db.query(Decision.id).filter(Decision.analysis_id == analysis.id, Decision.active.is_(True)).first()
+            or self.db.query(Correction.seq)
+            .filter(
+                Correction.analysis_id == analysis.id,
+                Correction.active.is_(True),
+                Correction.kind.notin_(("undo", "reset")),
+            )
+            .first()
+        )
+        return {
+            "rows_before": rows_before,
+            "rows_after": rows_before - removed,
+            "rows_removed": removed,
+            "columns": int(analysis.column_count or len(df.columns)),
+            "cells_corrected": cells,
+            "cells_by_column": dict(sorted(by_column.items())),
+            "by_category": sorted(by_category.values(), key=lambda x: x["label"]),
+            "has_changes": has_changes,
+        }
+
+    def reset_all(self, analysis: Analysis, decided_by: str = "agent_humain") -> dict[str, int]:
+        """« Annuler toutes les corrections » : désactive toutes les décisions et corrections.
+
+        La copie de travail redevient identique au fichier importé ; le journal garde tout
+        l'historique (entrées désactivées + une entrée « reset »). L'original n'est pas touché.
+        """
+        decisions = (
+            self.db.query(Decision).filter(Decision.analysis_id == analysis.id, Decision.active.is_(True)).all()
+        )
+        corrections = (
+            self.db.query(Correction)
+            .filter(
+                Correction.analysis_id == analysis.id,
+                Correction.active.is_(True),
+                Correction.kind.notin_(("undo", "reset")),
+            )
+            .all()
+        )
+        for d in decisions:
+            d.active = False
+        for c in corrections:
+            c.active = False
+        self.db.add(
+            Correction(
+                analysis_id=analysis.id,
+                kind="reset",
+                decision="reset",
+                justification=(
+                    f"Toutes les corrections annulées ({len(decisions)} décision(s), "
+                    f"{len(corrections)} entrée(s) du journal) par {decided_by}."
+                ),
+                action_id=str(uuid.uuid4()),
+            )
+        )
+        self.db.flush()
+        self.forget_cache(analysis.id)
+        return {"decisions": len(decisions), "corrections": len(corrections)}

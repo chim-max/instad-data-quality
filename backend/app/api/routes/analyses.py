@@ -42,7 +42,8 @@ def get_analysis_service(
 @router.post("", response_model=AnalysisCreateResponse, status_code=status.HTTP_201_CREATED)
 async def create_analysis(
     file: UploadFile = File(..., description="Fichier CSV, Excel (.xlsx) ou SPSS (.sav)"),
-    id_column: str | None = Form(default="identifiant"),
+    # Facultatif : sans valeur, la colonne identifiant est détectée automatiquement.
+    id_column: str | None = Form(default=None),
     service: AnalysisService = Depends(get_analysis_service),
 ) -> AnalysisCreateResponse:
     detail = await service.create_from_upload(file, id_column=id_column or None)
@@ -273,6 +274,40 @@ def current_score(
         ScoreBreakdown.model_validate_json(analysis.score_detail_json) if analysis.score_detail_json else None
     )
     return ScoreOut(initial=initial, current=service.cases.current_score(analysis))
+
+
+@router.get("/{analysis_id}/changes")
+def changes_summary(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    """« Résumé des modifications » : Avant → Après (lignes supprimées, cellules corrigées,
+    anomalies traitées par catégorie)."""
+    return service.cases.changes_summary(_analysis_or_404(service, analysis_id))
+
+
+@router.post("/{analysis_id}/corrections/reset")
+def reset_corrections(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    """« Annuler toutes les corrections » : la copie de travail redevient le fichier importé.
+    Le fichier original n'est jamais modifié ; l'historique reste dans le journal."""
+    analysis = _analysis_or_404(service, analysis_id)
+    try:
+        counts = service.cases.reset_all(analysis)
+        service.db.commit()
+    except Exception:
+        service.db.rollback()
+        service.cases.forget_cache(analysis_id)
+        raise
+    return {
+        **counts,
+        "message": (
+            f"Toutes les corrections ont été annulées ({counts['decisions']} décision(s)). "
+            "Le fichier original n'a jamais été modifié."
+        ),
+    }
 
 
 @router.get("/{analysis_id}/working-copy/download")

@@ -40,6 +40,8 @@ def _ensure_sqlite_columns() -> None:
     additions = [
         ("analyses", "dictionary_json", "TEXT"),
         ("analyses", "preview_json", "TEXT"),
+        ("analyses", "id_column", "VARCHAR(255)"),
+        ("analyses", "id_column_reason", "VARCHAR(32)"),
         ("decisions", "status", "VARCHAR(32)"),
         ("decisions", "value_ref", "TEXT"),
         ("decisions", "case_id", "VARCHAR(300)"),

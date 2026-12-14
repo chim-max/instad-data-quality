@@ -38,6 +38,11 @@ import {
   getAnalysis,
   getAnomalies,
   getScore,
+  ChangesSummary,
+  getChanges,
+  reportUrl,
+  resetCorrections,
+  workingCopyDownloadUrl,
   undoDecision,
 } from "@/lib/api";
 import {
@@ -57,6 +62,7 @@ const SECTIONS = [
   { id: "section-d", letter: "D", label: "Synthèse des contrôles" },
   { id: "section-e", letter: "E", label: "Aperçu du dataset" },
   { id: "section-f", letter: "F", label: "Anomalies" },
+  { id: "section-g", letter: "G", label: "Modifications et export" },
 ];
 
 type SeverityFilter = "all" | "error" | "to_verify";
@@ -107,6 +113,9 @@ export default function AnalysisDetailPage() {
   const [flashRow, setFlashRow] = useState<number | null>(null);
   const [jumpNote, setJumpNote] = useState<string | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** « Résumé des modifications » (Avant → Après) ; rechargé après chaque décision. */
+  const [changes, setChanges] = useState<ChangesSummary | null>(null);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     if (!id) return;
@@ -116,6 +125,9 @@ export default function AnalysisDetailPage() {
     getScore(id)
       .then((s) => setCurrentScore(s.current))
       .catch(() => undefined);
+    getChanges(id)
+      .then(setChanges)
+      .catch(() => undefined);
   }, [id]);
 
   /**
@@ -124,20 +136,42 @@ export default function AnalysisDetailPage() {
    */
   async function refreshStatuses() {
     if (!id) return;
-    try {
-      const [all, filtered] = await Promise.all([
-        getAnomalies(id),
-        category ? getAnomalies(id, { category }) : Promise.resolve(null),
-      ]);
+    // Tout est chargé en parallèle puis appliqué en une seule fois : un seul rendu de la page
+    // (chaque rendu des cartes F coûte cher sur un gros fichier).
+    const [all, filtered, score, summary] = await Promise.all([
+      getAnomalies(id).catch(() => null),
+      category ? getAnomalies(id, { category }).catch(() => null) : Promise.resolve(null),
+      getScore(id).catch(() => null),
+      getChanges(id).catch(() => null),
+    ]);
+    if (all) {
       setAllAnomalies(all);
-      setAnomalies(filtered ?? all);
-    } catch {
-      /* les statuts seront rechargés au prochain changement */
+      setAnomalies(filtered ?? capForList(all));
     }
+    if (score) setCurrentScore(score.current);
+    if (summary) setChanges(summary);
     setDataVersion((v) => v + 1);
-    getScore(id)
-      .then((s) => setCurrentScore(s.current))
-      .catch(() => undefined);
+  }
+
+  /** « Annuler toutes les corrections » : la copie de travail redevient le fichier importé. */
+  async function resetAll() {
+    if (!id) return;
+    const ok = window.confirm(
+      "Annuler toutes les corrections et décisions ?\n" +
+        "La copie de travail redevient identique au fichier importé ; toutes les anomalies repassent « en attente ». " +
+        "Le fichier original n’est pas modifié et le journal garde l’historique.",
+    );
+    if (!ok) return;
+    setResetting(true);
+    try {
+      const result = await resetCorrections(id);
+      await refreshStatuses();
+      showToast(result.message);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Échec de l’annulation.", "error");
+    } finally {
+      setResetting(false);
+    }
   }
 
   useEffect(
@@ -478,6 +512,18 @@ export default function AnalysisDetailPage() {
                 ["Date de l’analyse", new Date(analysis.created_at).toLocaleString("fr-FR")],
                 ["Lignes", String(analysis.row_count)],
                 ["Colonnes", String(analysis.column_count)],
+                [
+                  "Colonne identifiant",
+                  analysis.id_column
+                    ? `${analysis.id_column} (détectée ${
+                        analysis.id_column_reason === "unicité"
+                          ? "par unicité des valeurs"
+                          : analysis.id_column_reason === "choisie"
+                            ? "— choisie"
+                            : "par son nom"
+                      })`
+                    : "Aucune détectée",
+                ],
               ].map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1">
                   <dt className="text-label-sm uppercase text-on-surface-variant">{label}</dt>
@@ -931,6 +977,124 @@ export default function AnalysisDetailPage() {
             </div>
           </section>
 
+          {/* G. Résumé des modifications et export */}
+          <SectionCard
+            id="section-g"
+            title="G. Résumé des modifications et export"
+            action={
+              changes ? (
+                changes.has_changes ? (
+                  <Badge tone="cta">Copie de travail modifiée</Badge>
+                ) : (
+                  <Badge tone="neutral">Aucune modification</Badge>
+                )
+              ) : null
+            }
+          >
+            {changes ? (
+              <div className="flex flex-col gap-6">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-low p-4">
+                    <span className="text-label-sm uppercase text-on-surface-variant">Lignes · Avant → Après</span>
+                    <span className="text-title tabular-nums text-on-surface">
+                      {changes.rows_before} → {changes.rows_after}
+                    </span>
+                    <span className="text-body-sm tabular-nums text-on-surface-variant">
+                      {changes.rows_removed} ligne(s) supprimée(s)
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-low p-4">
+                    <span className="text-label-sm uppercase text-on-surface-variant">Cellules corrigées</span>
+                    <span className="text-title tabular-nums text-on-surface">{changes.cells_corrected}</span>
+                    <span className="text-body-sm text-on-surface-variant">
+                      {Object.keys(changes.cells_by_column).length > 0
+                        ? Object.entries(changes.cells_by_column)
+                            .map(([col, n]) => `${col} : ${n}`)
+                            .join(" · ")
+                        : "Aucune cellule modifiée"}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-low p-4">
+                    <span className="text-label-sm uppercase text-on-surface-variant">Score · Avant → Après</span>
+                    <span className="text-title tabular-nums text-on-surface">
+                      {initialScore ? Math.round(initialScore.total * 10) / 10 : "—"} →{" "}
+                      {score ? Math.round(score.total * 10) / 10 : "—"}
+                    </span>
+                    <span className="text-body-sm tabular-nums text-on-surface-variant">
+                      {changes.columns} colonne(s) · l’original reste intact (SHA-256)
+                    </span>
+                  </div>
+                </div>
+
+                {changes.by_category.length > 0 ? (
+                  <div className="overflow-x-auto rounded-tile border border-outline-variant">
+                    <table className="w-full border-collapse text-left">
+                      <caption className="sr-only">Anomalies traitées par catégorie</caption>
+                      <thead className="border-b border-outline-variant bg-surface-low">
+                        <tr>
+                          {["Catégorie", "Corrigées", "Lignes supprimées", "Confirmées", "Rejetées", "Ignorées", "Restantes"].map(
+                            (h) => (
+                              <th key={h} scope="col" className="whitespace-nowrap px-4 py-2.5 text-label-sm uppercase text-on-surface-variant">
+                                {h}
+                              </th>
+                            ),
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {changes.by_category.map((c) => (
+                          <tr key={c.category} className="border-t border-outline-variant">
+                            <th scope="row" className="whitespace-nowrap px-4 py-2 text-body-sm font-medium text-on-surface">
+                              {categoryLabel(c.category)}
+                            </th>
+                            {[c.corrected, c.rows_deleted, c.confirmed, c.rejected, c.ignored, c.open].map((n, i) => (
+                              <td
+                                key={i}
+                                className={`px-4 py-2 text-body-sm tabular-nums ${
+                                  i === 5 && n > 0 ? "font-semibold text-danger" : n > 0 ? "text-on-surface" : "text-on-surface-variant"
+                                }`}
+                              >
+                                {n}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-col gap-3 border-t border-outline-variant pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a href={workingCopyDownloadUrl(id)} className={btnPrimary}>
+                      <Icon name="fileDown" className="h-4 w-4" />
+                      Télécharger le fichier corrigé
+                    </a>
+                    <a href={reportUrl(id, "html")} target="_blank" rel="noreferrer" className={btnSecondary}>
+                      <Icon name="fileText" className="h-4 w-4" />
+                      Rapport (HTML)
+                    </a>
+                    <a href={reportUrl(id, "json")} className={btnSecondary}>
+                      <Icon name="download" className="h-4 w-4" />
+                      Rapport (JSON)
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    className={btnDanger}
+                    disabled={!changes.has_changes || resetting}
+                    onClick={resetAll}
+                  >
+                    <Icon name="rotateCcw" className="h-4 w-4" />
+                    {resetting ? "Annulation…" : "Annuler toutes les corrections"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <LoadingBlock label="Calcul du résumé des modifications…" />
+            )}
+          </SectionCard>
+
           {/* Phase 2 */}
           <section className={`${cardClass} flex flex-col justify-between gap-4 sm:flex-row sm:items-center`}>
             <div className="flex flex-col gap-1">
@@ -991,6 +1155,17 @@ export default function AnalysisDetailPage() {
       ) : null}
     </AppShell>
   );
+}
+
+/**
+ * Même plafond que le serveur pour la liste F sans filtre : synthèses + 200 anomalies de ligne.
+ * Au-delà, le rendu de centaines de cartes bloque la page plusieurs secondes (gros fichiers) ;
+ * le menu « catégorie » donne accès à la liste complète d'une catégorie.
+ */
+function capForList(list: Anomaly[]): Anomaly[] {
+  const summaries = list.filter((a) => a.row_index == null);
+  const rows = list.filter((a) => a.row_index != null);
+  return rows.length > 200 ? [...summaries, ...rows.slice(0, 200)] : list;
 }
 
 /** « ligne N · colonne = valeur » pour le titre de la fenêtre de rejet. */

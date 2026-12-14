@@ -107,6 +107,10 @@ export interface AnalysisSummary {
   anomaly_count: number;
   error_count: number;
   to_verify_count: number;
+  /** Colonne identifiant détectée automatiquement (null = aucune). */
+  id_column?: string | null;
+  /** « nom » (nom évocateur), « unicité » (valeurs 100 % uniques) ou « choisie ». */
+  id_column_reason?: string | null;
 }
 
 export interface AnalysisDetail extends AnalysisSummary {
@@ -242,14 +246,87 @@ export function workingCopyDownloadUrl(id: string): string {
   return `${API_URL}/analyses/${id}/working-copy/download`;
 }
 
-export async function createAnalysis(file: File, idColumn = "identifiant"): Promise<AnalysisCreateResponse> {
+/** Sans `idColumn`, le serveur détecte la colonne identifiant automatiquement. */
+export async function createAnalysis(file: File, idColumn?: string): Promise<AnalysisCreateResponse> {
   const form = new FormData();
   form.append("file", file);
-  form.append("id_column", idColumn);
+  if (idColumn) form.append("id_column", idColumn);
   const res = await fetch(`${API_URL}/analyses`, {
     method: "POST",
     body: form,
   });
+  return handle(res);
+}
+
+/**
+ * Même appel que `createAnalysis`, avec la progression de l'envoi (0 → 1) pour la barre de
+ * progression ; `onUploaded` est appelé quand le fichier est reçu et que l'analyse commence.
+ */
+export function createAnalysisWithProgress(
+  file: File,
+  onProgress: (fraction: number) => void,
+  onUploaded: () => void,
+): Promise<AnalysisCreateResponse> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", file);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_URL}/analyses`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.upload.onload = () => onUploaded();
+    xhr.onerror = () =>
+      reject(new Error("Le service d’analyse est injoignable. Vérifiez que le backend est démarré."));
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        body = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body) {
+        resolve(body as AnalysisCreateResponse);
+        return;
+      }
+      const detail = (body as { detail?: unknown } | null)?.detail;
+      reject(new Error(typeof detail === "string" ? detail : xhr.responseText || "L’analyse a échoué."));
+    };
+    xhr.send(form);
+  });
+}
+
+/** « Résumé des modifications » : Avant → Après de la copie de travail. */
+export interface CategoryChanges {
+  category: string;
+  label: string;
+  corrected: number;
+  rows_deleted: number;
+  confirmed: number;
+  rejected: number;
+  ignored: number;
+  open: number;
+}
+
+export interface ChangesSummary {
+  rows_before: number;
+  rows_after: number;
+  rows_removed: number;
+  columns: number;
+  cells_corrected: number;
+  cells_by_column: Record<string, number>;
+  by_category: CategoryChanges[];
+  has_changes: boolean;
+}
+
+export async function getChanges(id: string): Promise<ChangesSummary> {
+  const res = await fetch(`${API_URL}/analyses/${id}/changes`, { cache: "no-store" });
+  return handle(res);
+}
+
+/** « Annuler toutes les corrections » : la copie de travail redevient le fichier importé. */
+export async function resetCorrections(id: string): Promise<{ decisions: number; corrections: number; message: string }> {
+  const res = await fetch(`${API_URL}/analyses/${id}/corrections/reset`, { method: "POST" });
   return handle(res);
 }
 

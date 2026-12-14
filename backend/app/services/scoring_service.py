@@ -78,19 +78,30 @@ class ScoringService:
         anomalies: list[DetectedAnomaly],
         weight: float,
     ) -> tuple[float, str, bool]:
+        """Validité = domaines SPSS (si dictionnaire) + formats (balises HTML, dates invalides)."""
         summary = next((a for a in anomalies if a.category == "validity_summary"), None)
-        if summary is None or not (summary.extra or {}).get("validity_active"):
+        fmt = next((a for a in anomalies if a.category == "format_summary"), None)
+        checked = 0
+        invalid = 0
+        parts: list[str] = []
+        if summary is not None and (summary.extra or {}).get("validity_active"):
+            checked += int((summary.extra or {}).get("checked_cells") or 0)
+            invalid += int((summary.extra or {}).get("invalid_cells") or 0)
+            parts.append("domaines SPSS")
+        if fmt is not None and int((fmt.extra or {}).get("checked_cells") or 0) > 0:
+            checked += int((fmt.extra or {}).get("checked_cells") or 0)
+            invalid += int((fmt.extra or {}).get("invalid_cells") or 0)
+            parts.append("balises HTML et dates")
+        if not parts:
             return (
                 weight,
                 "20 points réservés — pas de contrôle de domaine SPSS sur ce fichier.",
                 False,
             )
-        checked = int((summary.extra or {}).get("checked_cells") or 0)
-        invalid = int((summary.extra or {}).get("invalid_cells") or 0)
         if checked <= 0:
             return weight, "20 points — domaines contrôlés, rien à pénaliser.", True
         score = max(0.0, min(weight, weight * (1.0 - invalid / checked)))
-        return score, f"20 points — {invalid}/{checked} cellule(s) hors domaine.", True
+        return score, f"20 points — {invalid}/{checked} cellule(s) invalide(s) ({', '.join(parts)}).", True
 
     @staticmethod
     def _score_coherence(

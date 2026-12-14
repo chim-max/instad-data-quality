@@ -307,6 +307,9 @@ export function categoryLabel(category: string): string {
     outlier_iqr: "Atypique (IQR)",
     outlier_iforest: "Atypique (Isolation Forest)",
     outlier_summary: "Synthèse atypiques",
+    html_tags: "Balises HTML",
+    invalid_date: "Dates invalides",
+    format_summary: "Synthèse formats",
   };
   return map[category] ?? category;
 }
