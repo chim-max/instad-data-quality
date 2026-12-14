@@ -305,6 +305,10 @@ function ValidationPageInner() {
               Voir les résultats
               <Icon name="arrowRight" className="h-4 w-4" />
             </Link>
+            <Link className={`${linkText} inline-flex items-center gap-1.5`} href={`/analyses/${analysisId}/comparaison`}>
+              Voir la comparaison
+              <Icon name="arrowRight" className="h-4 w-4" />
+            </Link>
             <Link className={`${linkText} inline-flex items-center gap-1.5`} href="/rapport">
               Rapport
               <Icon name="arrowRight" className="h-4 w-4" />

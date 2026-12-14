@@ -459,6 +459,10 @@ export default function AnalysisDetailPage() {
       subtitle={`${analysis.original_filename} · analyse du ${new Date(analysis.created_at).toLocaleString("fr-FR")}`}
       actions={
         <>
+          <Link href={`/analyses/${analysis.id}/comparaison`} className={btnPrimary}>
+            <Icon name="arrowLeftRight" />
+            Voir la comparaison
+          </Link>
           <Link href="/nouvelle-analyse" className={btnCta}>
             <Icon name="plus" />
             Nouvelle analyse
@@ -1189,6 +1193,20 @@ export default function AnalysisDetailPage() {
               <LoadingBlock label="Calcul du résumé des modifications…" />
             )}
           </SectionCard>
+
+          {/* Étape suivante : Résultats → Comparaison → Validation */}
+          <section className={`${cardClass} flex flex-col justify-between gap-4 sm:flex-row sm:items-center`}>
+            <div className="flex flex-col gap-1">
+              <p className="text-label text-on-surface">Étape suivante : comparaison avant / après</p>
+              <p className="text-body-sm text-on-surface-variant">
+                Score, anomalies par type et cellules modifiées depuis la première analyse ; téléchargements.
+              </p>
+            </div>
+            <Link href={`/analyses/${analysis.id}/comparaison`} className={`${btnCta} shrink-0`}>
+              Voir la comparaison
+              <Icon name="arrowRight" className="h-4 w-4" />
+            </Link>
+          </section>
 
           {/* Phase 2 */}
           <section className={`${cardClass} flex flex-col justify-between gap-4 sm:flex-row sm:items-center`}>

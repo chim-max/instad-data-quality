@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { FlowSteps } from "@/components/FlowSteps";
 import { Icon } from "@/components/icons";
 import {
   Badge,
@@ -35,6 +36,9 @@ import {
   originalDownloadUrl,
 } from "@/lib/api";
 import { useDecisionsSync } from "@/lib/decisionSync";
+import { STATUS_LABEL, STATUS_TONE } from "@/lib/caseStatus";
+
+const PAGE_SIZE = 20;
 
 /** Sens d'amélioration : « up » = plus haut est mieux, « down » = plus bas est mieux. */
 type Better = "up" | "down" | "none";
@@ -68,16 +72,18 @@ export default function ComparaisonPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  /** Pagination de la liste des cellules modifiées (section C). */
+  const [cellsOffset, setCellsOffset] = useState(0);
 
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      setData(await getComparison(id));
+      setData(await getComparison(id, cellsOffset, PAGE_SIZE));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Comparaison indisponible.");
     }
-  }, [id]);
+  }, [id, cellsOffset]);
 
   useEffect(() => {
     load();
@@ -146,6 +152,7 @@ export default function ComparaisonPage() {
     <AppShell
       title="Comparaison avant / après"
       subtitle={`${data.original_filename} — première analyse face à l’état actuel. L’original reste intact.`}
+      actions={<FlowSteps analysisId={id} current="comparison" />}
     >
       {error ? <ErrorBlock message={error} /> : null}
       {notice ? <SuccessBlock message={notice} /> : null}
@@ -267,6 +274,91 @@ export default function ComparaisonPage() {
           </span>
           <span>« Après » = problèmes encore présents (corrigés, confirmés, rejetés et ignorés exclus).</span>
         </div>
+      </SectionCard>
+
+      {/* C. Ce qui a changé */}
+      <SectionCard id="section-c" title="C. Ce qui a changé">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          {[
+            { label: "Résolus / corrigés", value: data.changes.cases.resolved, note: `${fmt(data.changes.cells_corrected)} valeur(s) modifiée(s)`, tone: "text-success" },
+            { label: "Rejetés", value: data.changes.cases.rejected, note: "faux positifs justifiés", tone: "text-on-surface" },
+            { label: "Ignorés", value: data.changes.cases.ignored, note: "aucune action", tone: "text-on-warning-container" },
+            { label: "Doublons supprimés", value: data.changes.duplicates_removed, note: "lignes en trop", tone: "text-on-surface" },
+            { label: "Lignes retirées", value: data.changes.rows_removed, note: `${fmt(after.rows)} ligne(s) restantes`, tone: "text-on-surface" },
+            { label: "En attente", value: data.changes.cases.pending, note: "cas à traiter", tone: data.changes.cases.pending > 0 ? "text-danger" : "text-success" },
+          ].map((tile) => (
+            <div key={tile.label} className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-low p-4">
+              <span className="text-label-sm uppercase text-on-surface-variant">{tile.label}</span>
+              <span className={`text-headline tabular-nums ${tile.tone}`}>{fmt(tile.value)}</span>
+              <span className="text-body-sm text-on-surface-variant">{tile.note}</span>
+            </div>
+          ))}
+        </div>
+        <p className="text-body-sm text-on-surface-variant">Compteurs par cas, identiques à ceux des pages Résultats et Validation.</p>
+
+        <h3 className="text-label text-on-surface">Cellules modifiées ({fmt(data.changed_cells.total)})</h3>
+        {data.changed_cells.total === 0 ? (
+          <p className="rounded-tile border border-dashed border-outline-variant px-4 py-6 text-center text-body text-on-surface-variant">
+            Aucune valeur modifiée pour l’instant.
+          </p>
+        ) : (
+          <>
+            <div className={tableWrap}>
+              <table className={tableClass}>
+                <thead className={theadClass}>
+                  <tr>
+                    <th className={thClass}>Ligne</th>
+                    <th className={thClass}>Colonne</th>
+                    <th className={thClass}>Ancienne valeur</th>
+                    <th className={thClass}>Nouvelle valeur</th>
+                    <th className={thClass}>Statut</th>
+                    <th className={thClass}>Justification</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.changed_cells.items.map((cell) => (
+                    <tr key={`${cell.row_index}:${cell.column}`} className={trClass}>
+                      <td className={`${tdClass} tabular-nums`}>{cell.row_index + 1}</td>
+                      <td className={`${tdClass} font-mono text-mono-sm`}>{cell.column}</td>
+                      <td className={`${tdClass} text-on-surface-variant line-through`}>{cell.old_value ?? <em className="no-underline">(vide)</em>}</td>
+                      <td className={`${tdClass} font-semibold`}>{cell.new_value ?? <em>(vide)</em>}</td>
+                      <td className={tdClass}>
+                        <Badge tone={STATUS_TONE[cell.status] ?? "success"}>{STATUS_LABEL[cell.status] ?? "Corrigé"}</Badge>
+                      </td>
+                      <td className={`${tdClass} max-w-xs text-on-surface-variant`}>{cell.justification || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 text-body-sm text-on-surface-variant">
+              <span className="tabular-nums">
+                {fmt(data.changed_cells.offset + 1)}–{fmt(data.changed_cells.offset + data.changed_cells.items.length)} sur{" "}
+                {fmt(data.changed_cells.total)}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  disabled={cellsOffset === 0}
+                  onClick={() => setCellsOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                >
+                  <Icon name="arrowLeft" className="h-4 w-4" />
+                  Précédent
+                </button>
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  disabled={cellsOffset + PAGE_SIZE >= data.changed_cells.total}
+                  onClick={() => setCellsOffset((o) => o + PAGE_SIZE)}
+                >
+                  Suivant
+                  <Icon name="arrowRight" className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </>
+        )}
       </SectionCard>
 
       {/* D. Téléchargements */}
