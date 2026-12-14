@@ -307,6 +307,64 @@ class CaseService:
         batch.decided.add(anomaly.id)
         return row
 
+    def clean_html_column(
+        self,
+        analysis: Analysis,
+        card: Anomaly,
+        *,
+        action_id: str,
+        comment: str | None,
+        decided_by: str,
+        batch: _Batch,
+    ) -> int:
+        """Carte « colonne entière » Balises HTML validée : nettoie toute la colonne.
+
+        Une seule correction « strip_html » (rejouée sur la copie de travail) ; les anomalies
+        de cellule encore ouvertes de la colonne passent « resolved_by_correction ».
+        """
+        states = batch.states if batch.states is not None else self.states(analysis)
+        self.db.add(
+            Correction(
+                analysis_id=analysis.id,
+                anomaly_id=card.id,
+                kind="strip_html",
+                column_name=card.column_name,
+                decision="approve",
+                justification=comment or "Balises HTML retirées de toute la colonne.",
+                action_id=action_id,
+            )
+        )
+        self.db.flush()  # la copie effective voit la colonne nettoyée
+        df = self.working.effective(analysis)[0]
+        cells = (
+            self.db.query(Anomaly)
+            .filter(
+                Anomaly.analysis_id == analysis.id,
+                Anomaly.category == "html_tags",
+                Anomaly.column_name == card.column_name,
+                Anomaly.row_index.isnot(None),
+            )
+            .all()
+        )
+        closed = 0
+        for cell in cells:
+            if cell.id in batch.decided or states.get(cell.id, AnomalyState()).status not in OPEN | {"ignored"}:
+                continue
+            self._add_decision(
+                analysis,
+                cell,
+                "approve",
+                "resolved_by_correction",
+                action_id=action_id,
+                value_ref=self._current_ref(df, cell),
+                comment=comment,
+                decided_by=decided_by,
+                via=card,
+                batch=batch,
+            )
+            closed += 1
+        return closed
+
     def decide(
         self,
         analysis: Analysis,
@@ -843,7 +901,7 @@ class CaseService:
             .filter(
                 Correction.analysis_id == analysis.id,
                 Correction.active.is_(True),
-                Correction.kind.in_(("cell", "fill_column")),
+                Correction.kind.in_(("cell", "fill_column", "strip_html")),
             )
             .all()
         )
@@ -857,6 +915,9 @@ class CaseService:
             elif entry.kind == "fill_column":
                 filled = base[col].isna().to_numpy() & df[col].notna().to_numpy()
                 changed.update((int(i), col) for i in np.flatnonzero(filled))
+            elif entry.kind == "strip_html":
+                differs = base[col].astype("string").fillna("") != df[col].astype("string").fillna("")
+                changed.update((int(i), col) for i in np.flatnonzero(differs.to_numpy(dtype=bool)))
         by_column: dict[str, int] = {}
         cells = 0
         for row, col in changed:
@@ -913,7 +974,12 @@ class CaseService:
             )
             .first()
         )
+        remaining = self._remaining(analysis, df, deleted, anomalies, states)
         return {
+            "remaining": remaining,
+            "remaining_total": sum(item["count"] for item in remaining),
+            # Fichier corrigé proposé seulement quand plus rien n'est à traiter.
+            "ready": not remaining,
             "rows_before": rows_before,
             "rows_after": rows_before - removed,
             "rows_removed": removed,
@@ -923,6 +989,124 @@ class CaseService:
             "by_category": sorted(by_category.values(), key=lambda x: x["label"]),
             "has_changes": has_changes,
         }
+
+    def _remaining(
+        self,
+        analysis: Analysis,
+        df: pd.DataFrame,
+        deleted: frozenset[int],
+        anomalies: list[Anomaly],
+        states: dict[str, AnomalyState],
+    ) -> list[dict[str, Any]]:
+        """Problèmes encore présents, par catégorie et colonne (vide = fichier prêt).
+
+        Les cartes n'énumèrent qu'une partie des cellules (ex. 8 manquants par colonne) :
+        on recompte donc sur la copie de travail actuelle. Pour chaque (catégorie, colonne) :
+        - carte « colonne entière » traitée (confirmée / rejetée / ignorée / corrigée) → réglé ;
+        - sinon : max(cellules encore en défaut − cellules acceptées par un humain,
+          cartes de cellule encore ouvertes).
+        Une cellule corrigée ou une ligne supprimée disparaît d'elle-même du recomptage.
+        """
+        accepted_status = HUMAN_CLOSED | {"ignored"}
+        groups: dict[tuple[str, str | None], dict[str, Any]] = {}
+        for a in anomalies:
+            if a.category in SUMMARY_CATEGORIES:
+                continue
+            st = states[a.id].status
+            if st == "obsolete":
+                continue
+            g = groups.setdefault(
+                (a.category, a.column_name),
+                {"card": None, "open": 0, "accepted": 0, "handled": 0, "severity": a.severity},
+            )
+            if a.row_index is None:
+                g["card"] = a
+                continue
+            if a.row_index in deleted:
+                continue
+            if st in OPEN:
+                g["open"] += 1
+            elif st in accepted_status:
+                g["accepted"] += 1
+            if st not in OPEN:
+                g["handled"] += 1
+            if a.severity == "error":
+                g["severity"] = "error"
+
+        keep = np.ones(len(df), dtype=bool)
+        keep[[i for i in deleted if 0 <= i < len(df)]] = False
+        view = df[keep]
+        recount_cache: dict[str, dict[tuple[str, str | None], int]] = {}
+
+        def detector_counts(kind: str) -> dict[tuple[str, str | None], int]:
+            """Cellules en défaut par (catégorie, colonne), selon les cartes « colonne » re-détectées."""
+            if kind not in recount_cache:
+                found: list[DetectedAnomaly] = []
+                if kind == "format":
+                    fmt = next((_extra(a) for a in anomalies if a.category == "format_summary"), None)
+                    dates = list(fmt.get("date_columns") or []) if fmt else None
+                    found = self.formats.detect_all(view, date_columns=dates)
+                elif kind == "rules":
+                    dictionary = None
+                    if analysis.dictionary_json:
+                        try:
+                            dictionary = SpssDictionary.model_validate_json(analysis.dictionary_json)
+                        except ValueError:
+                            dictionary = None
+                    found = (
+                        self.validation.validate(view, dictionary=dictionary)
+                        + self.coherence.detect_all(view)
+                        + self.yaml_rules.detect_all(view)
+                    )
+                counts: dict[tuple[str, str | None], int] = {}
+                for det in found:
+                    if det.row_index is None and det.column_name and det.category not in SUMMARY_CATEGORIES:
+                        key = (det.category, det.column_name)
+                        counts[key] = counts.get(key, 0) + int((det.extra or {}).get("invalid_count") or 0)
+                recount_cache[kind] = counts
+            return recount_cache[kind]
+
+        def present(category: str, column: str | None, card: Anomaly) -> int:
+            if category == "missing" and column in view.columns:
+                return int(view[column].isna().sum())
+            if category == "duplicate":
+                return int(view.duplicated(keep="first").sum())
+            if category == "duplicate_id" and column in view.columns:
+                series = view[column]
+                return int((series.duplicated(keep=False) & series.notna()).sum())
+            if category in FORMAT_CATEGORIES:
+                return detector_counts("format").get((category, column), 0)
+            if category in {"incoherence", "invalid_domain", "rule_violation"}:
+                return detector_counts("rules").get((category, column), 0)
+            # Atypiques (à vérifier) : signalements initiaux moins ceux déjà traités.
+            return max(0, int(_extra(card).get("invalid_count") or 0))
+
+        out: list[dict[str, Any]] = []
+        for (category, column), g in groups.items():
+            card: Anomaly | None = g["card"]
+            if card is None:
+                count = g["open"]
+            elif states[card.id].status not in OPEN:
+                count = g["open"]  # colonne entière décidée : seules d'éventuelles cartes isolées restent
+            else:
+                total = present(category, column, card)
+                if category in {"outlier_iqr", "outlier_iforest"}:
+                    total -= g["handled"]
+                else:
+                    total -= g["accepted"]
+                # Doublons : on compte les lignes en trop (les deux lignes d'une paire ont une carte).
+                count = max(total, 0) if category == "duplicate" else max(total, g["open"], 0)
+            if count > 0:
+                out.append(
+                    {
+                        "category": category,
+                        "label": category_label(category),
+                        "column": column,
+                        "count": int(count),
+                        "severity": g["severity"],
+                    }
+                )
+        return sorted(out, key=lambda x: (x["severity"] != "error", x["label"], x["column"] or ""))
 
     def reset_all(self, analysis: Analysis, decided_by: str = "agent_humain") -> dict[str, int]:
         """« Annuler toutes les corrections » : désactive toutes les décisions et corrections.

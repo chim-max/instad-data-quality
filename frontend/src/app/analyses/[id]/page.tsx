@@ -246,9 +246,7 @@ export default function AnalysisDetailPage() {
     setPanelError(null);
     setApplyToColumn(
       Boolean(
-        anomaly &&
-          anomaly.column_name &&
-          (anomaly.row_index == null || anomaly.category === "missing"),
+        anomaly && (anomaly.row_index == null || (anomaly.column_name && anomaly.category === "missing")),
       ),
     );
   }
@@ -294,7 +292,9 @@ export default function AnalysisDetailPage() {
           ? ` (+ ${result.cascaded_count} sur la même colonne)`
           : "";
       const label =
-        decision === "approve"
+        decision === "approve" && current?.row_index == null && current?.category === "html_tags"
+          ? "Balises HTML retirées de la colonne"
+          : decision === "approve"
           ? correctedValue.trim()
             ? "Corrigé"
             : "Valeur confirmée"
@@ -675,6 +675,7 @@ export default function AnalysisDetailPage() {
             flashRow={flashRow}
             dataVersion={dataVersion}
             onChanged={refreshStatuses}
+            remaining={changes ? changes.remaining_total : null}
           />
 
           {/* F. Liste anomalies */}
@@ -694,7 +695,11 @@ export default function AnalysisDetailPage() {
                 <select
                   id="category-filter"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
+                  onChange={(e) => {
+                    setCategory(e.target.value);
+                    // « Toutes catégories » : retour à la liste complète (plafonnée).
+                    if (!e.target.value) setAnomalies(capForList(allAnomalies.length > 0 ? allAnomalies : analysis.anomalies));
+                  }}
                   className={`${selectClass} w-full`}
                 >
                   <option value="">Toutes catégories</option>
@@ -705,6 +710,8 @@ export default function AnalysisDetailPage() {
                   <option value="incoherence">Incohérence</option>
                   <option value="outlier_iqr">Atypique IQR</option>
                   <option value="outlier_iforest">Atypique Isolation Forest</option>
+                  <option value="html_tags">Balises HTML</option>
+                  <option value="invalid_date">Dates invalides</option>
                 </select>
               </div>
             </div>
@@ -915,15 +922,22 @@ export default function AnalysisDetailPage() {
                             </p>
                           ) : null}
                         </div>
-                        <div className="max-w-md">
-                          <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
-                          <input
-                            value={correctedValue}
-                            onChange={(e) => setCorrectedValue(e.target.value)}
-                            className={inputClass}
-                            placeholder="ex. Djibouti"
-                          />
-                        </div>
+                        {anomaly.row_index == null && anomaly.category === "html_tags" ? (
+                          <InfoBlock>
+                            <strong>Approuver</strong> retire les balises HTML de toutes les cellules de la colonne
+                            {anomaly.column_name ? ` « ${anomaly.column_name} »` : ""} (copie de travail uniquement).
+                          </InfoBlock>
+                        ) : anomaly.row_index == null && anomaly.category !== "missing" ? null : (
+                          <div className="max-w-md">
+                            <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
+                            <input
+                              value={correctedValue}
+                              onChange={(e) => setCorrectedValue(e.target.value)}
+                              className={inputClass}
+                              placeholder="ex. Djibouti"
+                            />
+                          </div>
+                        )}
                         <label className="flex items-start gap-2 text-body text-on-surface">
                           <input
                             type="checkbox"
@@ -932,9 +946,17 @@ export default function AnalysisDetailPage() {
                             onChange={(e) => setApplyToColumn(e.target.checked)}
                           />
                           <span>
-                            <strong>Corriger / valider toute la colonne</strong>
-                            {anomaly.column_name ? ` « ${anomaly.column_name} »` : ""} en une seule fois
-                            (idéal si GPS ou autre variable manquante partout).
+                            {anomaly.column_name ? (
+                              <>
+                                <strong>Corriger / valider toute la colonne</strong> « {anomaly.column_name} » en une
+                                seule fois (idéal si GPS ou autre variable manquante partout).
+                              </>
+                            ) : (
+                              <>
+                                <strong>Appliquer à toutes les lignes signalées</strong> par ce contrôle en une seule
+                                fois.
+                              </>
+                            )}
                           </span>
                         </label>
                         <div className="flex flex-wrap gap-2">
@@ -1064,12 +1086,58 @@ export default function AnalysisDetailPage() {
                   </div>
                 ) : null}
 
+                {changes.ready ? (
+                  <p role="status" className="flex items-center gap-2 rounded-tile border border-success/30 bg-success-container px-4 py-3 text-body-sm text-on-success-container">
+                    <Icon name="checkCircle" className="h-4 w-4" />
+                    Toutes les anomalies ont été traitées : le fichier corrigé est prêt.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-3 rounded-tile border border-warning/40 bg-warning-container/40 p-4">
+                    <p className="text-body-sm text-on-surface">
+                      <strong className="tabular-nums">{changes.remaining_total.toLocaleString("fr-FR")}</strong>{" "}
+                      problème(s) restent dans la copie de travail. Le fichier corrigé sera téléchargeable quand
+                      tout sera traité (corrigé, ligne supprimée, ou confirmé / rejeté / ignoré — cellule par
+                      cellule ou avec la carte « colonne entière »).
+                    </p>
+                    <ul className="flex flex-col gap-1.5">
+                      {changes.remaining.map((r) => (
+                        <li
+                          key={`${r.category}-${r.column ?? "*"}`}
+                          className="flex flex-wrap items-center justify-between gap-2 text-body-sm text-on-surface"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <span
+                              className={`h-2 w-2 rounded-full ${r.severity === "error" ? "bg-danger" : "bg-warning"}`}
+                              aria-hidden="true"
+                            />
+                            {categoryLabel(r.category)}
+                            {r.column ? <span className="text-on-surface-variant">— {r.column}</span> : null}
+                            <strong className="tabular-nums">{r.count.toLocaleString("fr-FR")}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            className="text-label-sm text-primary underline-offset-2 hover:underline"
+                            onClick={() => {
+                              setCategory(r.category);
+                              document.getElementById("section-f")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            }}
+                          >
+                            Voir dans la liste
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 <div className="flex flex-col gap-3 border-t border-outline-variant pt-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex flex-wrap items-center gap-2">
-                    <a href={workingCopyDownloadUrl(id)} className={btnPrimary}>
-                      <Icon name="fileDown" className="h-4 w-4" />
-                      Télécharger le fichier corrigé
-                    </a>
+                    {changes.ready ? (
+                      <a href={workingCopyDownloadUrl(id)} className={btnPrimary}>
+                        <Icon name="fileDown" className="h-4 w-4" />
+                        Télécharger le fichier corrigé
+                      </a>
+                    ) : null}
                     <a href={reportUrl(id, "html")} target="_blank" rel="noreferrer" className={btnSecondary}>
                       <Icon name="fileText" className="h-4 w-4" />
                       Rapport (HTML)

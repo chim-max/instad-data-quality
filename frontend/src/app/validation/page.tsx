@@ -26,9 +26,11 @@ import {
   AnalysisSummary,
   Anomaly,
   Decision,
+  ChangesSummary,
   applyCorrections,
   createDecision,
   getAnomalies,
+  getChanges,
   listAnalyses,
   listDecisions,
 } from "@/lib/api";
@@ -89,6 +91,8 @@ function ValidationPageInner() {
   const [analysisId, setAnalysisId] = useState("");
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
   const [decisions, setDecisions] = useState<Decision[]>([]);
+  /** Problèmes restants : l'export corrigé n'est proposé que lorsqu'il n'en reste aucun. */
+  const [changes, setChanges] = useState<ChangesSummary | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("pending");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [justification, setJustification] = useState("");
@@ -117,6 +121,9 @@ function ValidationPageInner() {
 
   useEffect(() => {
     if (!analysisId) return;
+    getChanges(analysisId)
+      .then(setChanges)
+      .catch(() => setChanges(null));
     Promise.all([getAnomalies(analysisId), listDecisions(analysisId)])
       .then(([a, d]) => {
         setAnomalies(
@@ -228,6 +235,9 @@ function ValidationPageInner() {
       });
       const d = await listDecisions(analysisId);
       setDecisions(d);
+      getChanges(analysisId)
+        .then(setChanges)
+        .catch(() => undefined);
       const extra =
         (result.cascaded_count ?? 0) > 0
           ? ` (+ ${result.cascaded_count} anomalie(s) de la même colonne)`
@@ -530,7 +540,14 @@ function ValidationPageInner() {
           <p className="text-body-sm tabular-nums text-on-surface-variant">
             Décisions enregistrées : <strong className="text-on-surface">{decisions.length}</strong>
           </p>
-          <button type="submit" className={btnCta}>
+          {changes && !changes.ready ? (
+            <p className="text-body-sm text-on-surface-variant">
+              Export disponible quand toutes les anomalies sont traitées —{" "}
+              <strong className="tabular-nums text-on-surface">{changes.remaining_total.toLocaleString("fr-FR")}</strong>{" "}
+              problème(s) restant(s).
+            </p>
+          ) : null}
+          <button type="submit" className={btnCta} disabled={!changes?.ready}>
             <Icon name="download" className="h-4 w-4" />
             Appliquer les approvals → export
           </button>

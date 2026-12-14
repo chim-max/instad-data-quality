@@ -173,6 +173,7 @@ export function DatasetPreview({
   flashRow,
   dataVersion,
   onChanged,
+  remaining = null,
 }: {
   analysisId: string;
   columns: string[];
@@ -185,6 +186,11 @@ export function DatasetPreview({
   dataVersion: number;
   /** À appeler après une décision ou une correction (recharge statuts et compteurs). */
   onChanged: () => Promise<void> | void;
+  /**
+   * Problèmes encore présents dans la copie de travail (null = pas encore connu).
+   * Le fichier corrigé n'est proposé que lorsqu'il n'en reste plus aucun.
+   */
+  remaining?: number | null;
 }) {
   const [selected, setSelected] = useState("");
   const [onlyAffected, setOnlyAffected] = useState(false);
@@ -1044,10 +1050,24 @@ export function DatasetPreview({
           Lignes lues dans la copie de travail corrigée — l’original n’est jamais modifié (SHA-256).
           {highlightOn ? " Survolez une ligne en évidence pour voir l’anomalie." : ""}
         </p>
-        <a href={workingCopyDownloadUrl(analysisId)} className={`${mediumSecondary} shrink-0`}>
-          <Icon name="fileDown" className="h-4 w-4" />
-          Télécharger le fichier corrigé
-        </a>
+        {remaining === 0 ? (
+          <a href={workingCopyDownloadUrl(analysisId)} className={`${mediumSecondary} shrink-0`}>
+            <Icon name="fileDown" className="h-4 w-4" />
+            Télécharger le fichier corrigé
+          </a>
+        ) : remaining != null ? (
+          <a
+            href="#section-g"
+            className="inline-flex shrink-0 items-center gap-2 rounded-btn border border-outline-variant bg-surface-low px-3 py-2 text-body-sm text-on-surface-variant hover:text-primary"
+          >
+            <Icon name="info" className="h-4 w-4" />
+            <span>
+              Fichier corrigé disponible quand tout est traité —{" "}
+              <strong className="tabular-nums text-on-surface">{remaining.toLocaleString("fr-FR")}</strong> problème(s)
+              restant(s)
+            </span>
+          </a>
+        ) : null}
       </div>
 
       {dialog ? (

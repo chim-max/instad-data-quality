@@ -308,7 +308,20 @@ export interface CategoryChanges {
   open: number;
 }
 
+/** Problème encore présent dans la copie de travail (catégorie + colonne). */
+export interface RemainingIssue {
+  category: string;
+  label: string;
+  column: string | null;
+  count: number;
+  severity: Severity;
+}
+
 export interface ChangesSummary {
+  /** Vide = plus rien à traiter : le fichier corrigé peut être téléchargé. */
+  remaining: RemainingIssue[];
+  remaining_total: number;
+  ready: boolean;
   rows_before: number;
   rows_after: number;
   rows_removed: number;

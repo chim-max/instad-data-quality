@@ -72,11 +72,18 @@ def test_analysis_reports_id_column_and_format_anomalies(client, fmt_csv):
     assert analysis["id_column_reason"] == "nom"
 
     anomalies = _all(client, analysis["id"])
-    html = {a["row_index"]: a for a in anomalies if a["category"] == "html_tags"}
+    html = {a["row_index"]: a for a in anomalies if a["category"] == "html_tags" and a["row_index"] is not None}
     assert set(html) == {2, 4}
+    # Une carte « colonne entière » par colonne touchée (HTML et dates).
+    cards = {(a["category"], a["column_name"]) for a in anomalies if a["row_index"] is None}
+    assert {("html_tags", "commentaire"), ("invalid_date", "date_enquete")} <= cards
     assert html[2]["extra"]["suggested"] == "Vérifié"
     assert html[4]["extra"]["suggested"] == "Dossier & suivi"
-    dates = {a["row_index"]: a["extra"]["problem"] for a in anomalies if a["category"] == "invalid_date"}
+    dates = {
+        a["row_index"]: a["extra"]["problem"]
+        for a in anomalies
+        if a["category"] == "invalid_date" and a["row_index"] is not None
+    }
     assert dates == {3: "illisible", 6: "trop ancienne", 7: "dans le futur"}
     # Les catégories demandées par le mentor sont toutes présentes.
     categories = {a["category"] for a in anomalies}
@@ -162,3 +169,75 @@ def test_changes_summary_and_reset_all(client, fmt_csv, tmp_data_dirs):
     # Le journal garde la trace de la remise à zéro.
     log = client.get(f"/api/v1/analyses/{aid}/corrections/log").json()
     assert any(entry["kind"] == "reset" for entry in log)
+
+
+def _card(anomalies: list[dict], category: str, column: str | None) -> dict:
+    return next(
+        a for a in anomalies if a["row_index"] is None and a["category"] == category and a["column_name"] == column
+    )
+
+
+def test_html_column_card_cleans_whole_column_and_undo(client, fmt_csv):
+    aid = _create(client, fmt_csv)["id"]
+    card = _card(_all(client, aid), "html_tags", "commentaire")
+    response = client.post(
+        f"/api/v1/analyses/{aid}/decisions",
+        json={"anomaly_id": card["id"], "decision": "approve", "apply_to_column": True},
+    )
+    assert response.status_code == 201, response.text
+
+    exported = client.get(f"/api/v1/analyses/{aid}/working-copy/download").text
+    assert "<b>" not in exported and "&amp;" not in exported
+    assert "Vérifié" in exported and "Dossier & suivi" in exported
+    cells = [a for a in _all(client, aid) if a["category"] == "html_tags" and a["row_index"] is not None]
+    assert {a["status"] for a in cells} == {"resolved_by_correction"}
+    changes = client.get(f"/api/v1/analyses/{aid}/changes").json()
+    assert changes["cells_by_column"] == {"commentaire": 2}
+    assert not [r for r in changes["remaining"] if r["category"] == "html_tags"]
+
+    # Annuler la carte annule aussi le nettoyage de la colonne.
+    assert client.delete(f"/api/v1/analyses/{aid}/decisions/{card['id']}").status_code == 200
+    assert "<b>Vérifié</b>" in client.get(f"/api/v1/analyses/{aid}/working-copy/download").text
+    cells = [a for a in _all(client, aid) if a["category"] == "html_tags" and a["row_index"] is not None]
+    assert {a["status"] for a in cells} == {"pending"}
+
+
+def test_ready_only_when_every_problem_is_handled(client, fmt_csv):
+    aid = _create(client, fmt_csv)["id"]
+    changes = client.get(f"/api/v1/analyses/{aid}/changes").json()
+    assert changes["ready"] is False
+    remaining = {(r["category"], r["column"]): r["count"] for r in changes["remaining"]}
+    assert remaining[("html_tags", "commentaire")] == 2
+    assert remaining[("invalid_date", "date_enquete")] == 3
+    assert remaining[("duplicate", None)] == 1  # une ligne en trop
+
+    # Traiter une partie seulement (doublons) ne suffit pas.
+    assert client.post(f"/api/v1/analyses/{aid}/duplicates/remove").status_code == 200
+    changes = client.get(f"/api/v1/analyses/{aid}/changes").json()
+    assert changes["ready"] is False
+    assert not [r for r in changes["remaining"] if r["category"] in {"duplicate", "duplicate_id"}]
+
+    # Une date corrigée sort du décompte ; les autres restent.
+    anomalies = _all(client, aid)
+    date = _find(anomalies, 3, "date_enquete", "invalid_date")
+    client.post(
+        f"/api/v1/analyses/{aid}/decisions",
+        json={"anomaly_id": date["id"], "decision": "approve", "corrected_value": "2000-02-28"},
+    )
+    remaining = {
+        (r["category"], r["column"]): r["count"]
+        for r in client.get(f"/api/v1/analyses/{aid}/changes").json()["remaining"]
+    }
+    assert remaining[("invalid_date", "date_enquete")] == 2
+
+    # Tout le reste : cartes « colonne entière » (nettoyer le HTML, ignorer le reste).
+    for item in client.get(f"/api/v1/analyses/{aid}/changes").json()["remaining"]:
+        card = _card(_all(client, aid), item["category"], item["column"])
+        decision = "approve" if item["category"] == "html_tags" else "ignore"
+        response = client.post(
+            f"/api/v1/analyses/{aid}/decisions",
+            json={"anomaly_id": card["id"], "decision": decision, "apply_to_column": True},
+        )
+        assert response.status_code == 201, response.text
+    changes = client.get(f"/api/v1/analyses/{aid}/changes").json()
+    assert changes["remaining"] == [] and changes["ready"] is True

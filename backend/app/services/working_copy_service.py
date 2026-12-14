@@ -27,7 +27,7 @@ from app.models.analysis import Analysis, Correction
 from app.services.file_service import FileService
 
 # Entrées du journal qui modifient réellement la copie de travail.
-_EFFECT_KINDS = ("cell", "fill_column", "drop_rows")
+_EFFECT_KINDS = ("cell", "fill_column", "drop_rows", "strip_html")
 
 # Petit cache (lecture seule) des fichiers de travail déjà chargés : évite de relire un gros
 # fichier (100 000 lignes) à chaque requête. Clé : chemin + date de modification.
@@ -87,6 +87,22 @@ def _set_cell(df: pd.DataFrame, row: int, column: str, value: str) -> None:
     df.iloc[row, df.columns.get_loc(column)] = new
 
 
+def _strip_column(df: pd.DataFrame, column: str) -> None:
+    """Retire balises et entités HTML de toutes les cellules texte d'une colonne (copie de travail)."""
+    from app.services.format_service import HTML_ANY, strip_html  # import local : évite un cycle
+
+    series = df[column]
+    if not (pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)):
+        return
+    text = series.astype("string")
+    mask = (text.str.contains(HTML_ANY, regex=True) & series.notna()).fillna(False).to_numpy(dtype=bool)
+    if not mask.any():
+        return
+    cleaned = series.astype(object).copy()
+    cleaned[mask] = [strip_html(str(v)) for v in series[mask]]
+    df[column] = cleaned
+
+
 class WorkingCopyService:
     def __init__(self, settings: Settings, db: Session):
         self.settings = settings
@@ -128,6 +144,13 @@ class WorkingCopyService:
             if entry.kind == "drop_rows":
                 payload = json.loads(entry.rows_json or "{}")
                 deleted.update(int(i) for i in payload.get("rows", []))
+                continue
+            if entry.kind == "strip_html" and entry.column_name in df.columns:
+                # Nettoyage des balises HTML de toute la colonne (validation de la carte « colonne »).
+                if not copied:
+                    df = base.copy()
+                    copied = True
+                _strip_column(df, entry.column_name)
                 continue
             if not entry.column_name or entry.column_name not in df.columns or entry.new_value is None:
                 continue

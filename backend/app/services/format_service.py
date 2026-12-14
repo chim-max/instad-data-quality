@@ -112,6 +112,22 @@ class FormatService:
                 continue
             columns.append(name)
             total += len(hits)
+            # Carte « colonne entière » : Valider = nettoyer les balises de toute la colonne.
+            results.append(
+                DetectedAnomaly(
+                    category="html_tags",
+                    severity="error",
+                    column_name=name,
+                    explanation=(
+                        f"La colonne « {name} » contient du code HTML dans {len(hits)} cellule(s) "
+                        f"({len(hits) / max(len(values), 1) * 100:.1f} % des textes). "
+                        "Valider la colonne entière retire les balises de toutes ses cellules."
+                    ),
+                    proposed_action="correct",
+                    method="html_regex",
+                    extra={"invalid_count": len(hits), "examples": hits.head(5).tolist()},
+                )
+            )
             for idx, raw in hits.head(self.max_detail).items():
                 cleaned = strip_html(raw)
                 results.append(
@@ -161,6 +177,27 @@ class FormatService:
             if count == 0:
                 continue
             total += count
+            # Carte « colonne entière » : confirmer, rejeter ou ignorer toutes les dates signalées.
+            results.append(
+                DetectedAnomaly(
+                    category="invalid_date",
+                    severity="error",
+                    column_name=name,
+                    explanation=(
+                        f"La colonne « {name} » contient {count} date(s) invalide(s) : "
+                        f"{int(unreadable.sum())} illisible(s), {int(too_old.sum())} avant {MIN_YEAR}, "
+                        f"{int(future.sum())} dans le futur."
+                    ),
+                    proposed_action="correct",
+                    method="date_parse",
+                    extra={
+                        "invalid_count": count,
+                        "unreadable": int(unreadable.sum()),
+                        "too_old": int(too_old.sum()),
+                        "future": int(future.sum()),
+                    },
+                )
+            )
             for idx in raw.index[bad.to_numpy()][: self.max_detail]:
                 value = str(raw[idx])
                 if unreadable[idx]:

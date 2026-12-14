@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 from fastapi import HTTPException, status
@@ -78,8 +79,12 @@ class CorrectionService:
                     batch=batch,
                 )
             else:
-                closed += self._decide_column_summary(analysis, anomaly, decision, comment, corrected_value, decided_by)
-            if apply_to_column and anomaly.column_name:
+                closed += self._decide_column_summary(
+                    analysis, anomaly, decision, comment, corrected_value, decided_by, batch
+                )
+            html_cleaned = anomaly.row_index is None and anomaly.category == "html_tags" and decision == "approve"
+            # Carte « colonne entière » (ou carte globale sans colonne : Isolation Forest, doublons).
+            if apply_to_column and anomaly.row_index is None and not html_cleaned:
                 states = self.cases.states(analysis)
                 for sibling in self._column_siblings(anomaly):
                     if states.get(sibling.id) is None or states[sibling.id].status not in {"pending", "to_reevaluate"}:
@@ -118,8 +123,17 @@ class CorrectionService:
         comment: str | None,
         corrected_value: str | None,
         decided_by: str,
+        batch,
     ) -> int:
-        """Anomalie résumé de colonne : décision simple (+ remplissage des manquants si valeur)."""
+        """Carte « colonne entière » (anomalie sans ligne).
+
+        - Valeurs manquantes + Valider avec une valeur : remplit les manquants de la colonne ;
+        - Balises HTML + Valider : retire les balises de toute la colonne ;
+        - sinon : décision simple sur la carte (confirmer / rejeter / ignorer la colonne).
+        Un action_id commun permet d'annuler la décision ET la correction de colonne.
+        """
+        action_id = str(uuid.uuid4())
+        batch.action_ids.append(action_id)
         note = comment or ""
         if corrected_value:
             note = f"{note}\ncorrected_value={corrected_value}".strip()
@@ -132,29 +146,40 @@ class CorrectionService:
                 comment=note or None,
                 decided_by=decided_by,
                 via_category=anomaly.category,
+                action_id=action_id,
             )
         )
+        batch.decided.add(anomaly.id)
+        if decision == "approve" and anomaly.category == "html_tags" and anomaly.column_name:
+            return 1 + self.cases.clean_html_column(
+                analysis, anomaly, action_id=action_id, comment=comment, decided_by=decided_by, batch=batch
+            )
         has_value = corrected_value is not None and corrected_value.strip() != ""
+        fill = decision == "approve" and has_value and anomaly.column_name and anomaly.category == "missing"
         self.db.add(
             Correction(
                 analysis_id=analysis.id,
                 anomaly_id=anomaly.id,
-                kind="fill_column" if decision == "approve" and has_value and anomaly.column_name else "decision",
+                kind="fill_column" if fill else "decision",
                 column_name=anomaly.column_name,
                 old_value=anomaly.current_value,
                 new_value=corrected_value.strip() if has_value else None,
                 decision=decision,
                 justification=comment or None,
+                action_id=action_id,
             )
         )
         return 1
 
     def _column_siblings(self, anomaly: Anomaly) -> list[Anomaly]:
+        same_column = (
+            Anomaly.column_name.is_(None) if anomaly.column_name is None else Anomaly.column_name == anomaly.column_name
+        )
         return (
             self.db.query(Anomaly)
             .filter(
                 Anomaly.analysis_id == anomaly.analysis_id,
-                Anomaly.column_name == anomaly.column_name,
+                same_column,
                 Anomaly.category == anomaly.category,
                 Anomaly.id != anomaly.id,
                 Anomaly.row_index.isnot(None),
