@@ -34,7 +34,7 @@ from app.services.report_service import ReportService
 from app.services.scoring_service import ScoringService
 from app.services.spss_service import SpssService
 from app.services.validation_service import ValidationService
-from app.services.working_copy_service import WorkingCopyService, latest_statuses
+from app.services.working_copy_service import WorkingCopyService
 from app.services.yaml_rules_service import YamlRulesService
 
 class AnalysisService:
@@ -55,6 +55,7 @@ class AnalysisService:
         self.spss = SpssService()
         self.corrections = CorrectionService(settings, db)
         self.working = WorkingCopyService(settings, db)
+        self.cases = self.corrections.cases
         self.reports = ReportService(settings, db)
 
     async def create_from_upload(self, upload: UploadFile, id_column: str | None = "identifiant") -> AnalysisDetail:
@@ -283,11 +284,10 @@ class AnalysisService:
             query = query.filter(Anomaly.category == category)
         if severity:
             query = query.filter(Anomaly.severity == severity)
-        statuses = latest_statuses(self.db, analysis_id)
-        return [
-            self._anomaly_out(a, statuses.get(a.id, "pending"))
-            for a in query.order_by(Anomaly.created_at.asc()).all()
-        ]
+        items = query.order_by(Anomaly.created_at.asc()).all()
+        info = self.cases.describe(row, items)
+        # Les anomalies devenues obsolètes (valeur re-corrigée depuis) ne sont plus listées.
+        return [self._anomaly_out(a, info[a.id]) for a in items if info[a.id]["status"] != "obsolete"]
 
     def original_preserved(self, analysis_id: str) -> bool | None:
         row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
@@ -323,14 +323,16 @@ class AnalysisService:
     ) -> AnalysisDetail:
         summary = self._to_summary(row)
         dictionary = self._dictionary_from_row(row)
-        statuses = latest_statuses(self.db, row.id)
+        info = self.cases.describe(row, anomalies)
         return AnalysisDetail(
             **summary.model_dump(),
             score=score,
             profile=profile,
             preview=preview,
             columns=columns,
-            anomalies=[self._anomaly_out(a, statuses.get(a.id, "pending")) for a in anomalies],
+            anomalies=[
+                self._anomaly_out(a, info[a.id]) for a in anomalies if info[a.id]["status"] != "obsolete"
+            ],
             has_spss_dictionary=dictionary is not None,
             dictionary=dictionary,
             source_format=self._source_format(row),
@@ -350,7 +352,7 @@ class AnalysisService:
         return ext or "unknown"
 
     @staticmethod
-    def _anomaly_out(a: Anomaly, status: str = "pending") -> AnomalyOut:
+    def _anomaly_out(a: Anomaly, case: dict[str, Any] | None = None) -> AnomalyOut:
         extra = json.loads(a.extra_json) if a.extra_json else None
         return AnomalyOut(
             id=a.id,
@@ -364,5 +366,5 @@ class AnalysisService:
             proposed_action=a.proposed_action,  # type: ignore[arg-type]
             method=a.method,
             extra=extra,
-            status=status,  # type: ignore[arg-type]
+            **(case or {}),
         )

@@ -1,0 +1,805 @@
+"""Décisions par « cas » : une cellule (ligne + colonne) peut être signalée par plusieurs
+détecteurs (Incohérence, Atypique IQR, hors domaine…). Une décision porte sur le cas entier.
+
+Vocabulaire
+- Cas d'une anomalie de cellule : « r:colonne ». Ses voisines = autres anomalies de la même
+  cellule. Les anomalies de LIGNE (Isolation Forest, doublons, sans colonne) sont « liées » à
+  toutes les cellules de leur ligne ; leur propre cas est « r:* ».
+- Statuts ouverts : pending, to_reevaluate. Fermés : resolved_by_correction, value_confirmed,
+  resolved_row_deleted, rejected (faux positif), approved (anciennes décisions).
+  ignored : reste visible (ambre). obsolete : anomalie re-détectée sur une valeur qui a changé.
+- Chaque décision mémorise la valeur sur laquelle elle porte (value_ref). Si la copie de
+  travail change (ex. annulation d'une correction), la décision devient obsolète et
+  l'anomalie repasse « en attente ».
+- Une action utilisateur = un action_id commun à toutes les décisions/corrections produites :
+  l'annulation désactive l'action entière.
+
+Le fichier original n'est jamais lu ni modifié ici : tout passe par la copie de travail.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from fastapi import HTTPException, status as http_status
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models.analysis import Analysis, Anomaly, Correction, Decision
+from app.schemas.analysis import DatasetProfile, ScoreBreakdown, SpssDictionary
+from app.services.anomaly_service import AnomalyService, DetectedAnomaly
+from app.services.coherence_service import CoherenceService
+from app.services.outlier_service import OutlierService
+from app.services.profiling_service import ProfilingService
+from app.services.scoring_service import ScoringService
+from app.services.validation_service import ValidationService
+from app.services.working_copy_service import _EFFECTIVE_CACHE, WorkingCopyService
+from app.services.yaml_rules_service import YamlRulesService
+
+OPEN = {"pending", "to_reevaluate"}
+RESOLVED = {"resolved_by_correction", "value_confirmed", "resolved_row_deleted", "rejected", "approved"}
+# Résolutions par décision humaine sans changement de valeur (comptent pour le score).
+HUMAN_CLOSED = {"value_confirmed", "rejected", "approved"}
+LEGACY_STATUS = {"approve": "approved", "reject": "rejected", "ignore": "ignored", "pending": "pending"}
+SUMMARY_CATEGORIES = {"coherence_summary", "validity_summary", "rules_summary", "outlier_summary"}
+ROW_LEVEL_CATEGORIES = {"outlier_iforest", "duplicate"}
+
+CATEGORY_LABELS = {
+    "missing": "Valeur manquante",
+    "duplicate": "Doublon",
+    "duplicate_id": "Identifiant dupliqué",
+    "invalid_domain": "Hors domaine",
+    "incoherence": "Incohérence",
+    "outlier_iqr": "Atypique (IQR)",
+    "outlier_iforest": "Atypique (Isolation Forest)",
+    "rule_violation": "Règle métier",
+}
+
+
+def category_label(category: str) -> str:
+    return CATEGORY_LABELS.get(category, category)
+
+
+def canon(value: Any) -> str | None:
+    """Forme canonique d'une valeur pour comparer « 41 », 41 et 41.0."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip()
+    if text == "":
+        return None
+    try:
+        number = float(text.replace(",", "."))
+        if math.isfinite(number):
+            return format(number, ".15g")
+    except ValueError:
+        pass
+    return text
+
+
+def case_id_of(anomaly: Anomaly) -> str | None:
+    if anomaly.row_index is None:
+        return None
+    return f"{anomaly.row_index}:{anomaly.column_name or '*'}"
+
+
+def _extra(anomaly: Anomaly) -> dict[str, Any]:
+    try:
+        return json.loads(anomaly.extra_json) if anomaly.extra_json else {}
+    except ValueError:
+        return {}
+
+
+@dataclass
+class AnomalyState:
+    status: str = "pending"
+    via_category: str | None = None
+    stale: bool = False  # une décision existait mais la valeur a changé depuis
+
+
+@dataclass
+class _Batch:
+    """État d'un lot de décisions (une requête) : re-détection faite une seule fois à la fin."""
+
+    action_ids: list[str] = field(default_factory=list)
+    decided: set[str] = field(default_factory=set)
+    corrected_cells: dict[tuple[int, str], dict[str, Any]] = field(default_factory=dict)
+    states: dict[str, AnomalyState] | None = None
+
+
+class CaseService:
+    def __init__(self, settings: Settings, db: Session):
+        self.settings = settings
+        self.db = db
+        self.working = WorkingCopyService(settings, db)
+        self.missing = AnomalyService()
+        self.validation = ValidationService()
+        self.coherence = CoherenceService()
+        self.yaml_rules = YamlRulesService()
+        self.outliers = OutlierService(
+            max_if_rows=getattr(settings, "outlier_max_if_rows", 4000),
+            n_estimators=getattr(settings, "outlier_n_estimators", 40),
+        )
+        self.profiling = ProfilingService(settings)
+        self.scoring = ScoringService(settings)
+
+    # ================================================================ lecture
+    def _anomalies(self, analysis_id: str) -> list[Anomaly]:
+        return self.db.query(Anomaly).filter(Anomaly.analysis_id == analysis_id).all()
+
+    def _current_ref(self, df: pd.DataFrame, anomaly: Anomaly) -> str | None:
+        """Valeur actuelle (canonique) de l'emplacement de l'anomalie dans la copie de travail."""
+        row = anomaly.row_index
+        if row is None or not 0 <= row < len(df):
+            return None
+        if anomaly.column_name:
+            if anomaly.column_name not in df.columns:
+                return None
+            return canon(df.iloc[row, df.columns.get_loc(anomaly.column_name)])
+        return self._row_signature(df, row)
+
+    @staticmethod
+    def _row_signature(df: pd.DataFrame, row: int) -> str:
+        values = "|".join(str(canon(v)) for v in df.iloc[row].tolist())
+        return "row:" + hashlib.sha1(values.encode("utf-8")).hexdigest()
+
+    def states(self, analysis: Analysis, anomalies: list[Anomaly] | None = None) -> dict[str, AnomalyState]:
+        """Statut courant de chaque anomalie (dernière décision active et non obsolète)."""
+        anomalies = anomalies if anomalies is not None else self._anomalies(analysis.id)
+        decisions = (
+            self.db.query(Decision)
+            .filter(
+                Decision.analysis_id == analysis.id,
+                Decision.anomaly_id.isnot(None),
+                Decision.active.is_(True),
+            )
+            .order_by(Decision.created_at.asc())
+            .all()
+        )
+        latest: dict[str, Decision] = {}
+        for d in decisions:
+            latest[d.anomaly_id] = d  # type: ignore[index]
+
+        needs_frame = any(d.value_ref for d in latest.values()) or any(
+            "detected_on" in _extra(a) for a in anomalies if a.extra_json
+        )
+        df = self.working.effective(analysis)[0] if needs_frame else None
+
+        result: dict[str, AnomalyState] = {}
+        for a in anomalies:
+            state = AnomalyState()
+            extra = _extra(a) if a.extra_json else {}
+            if df is not None and "detected_on" in extra and self._current_ref(df, a) != extra["detected_on"]:
+                # Détectée sur une valeur qui n'est plus celle de la copie de travail.
+                result[a.id] = AnomalyState(status="obsolete")
+                continue
+            d = latest.get(a.id)
+            if d is not None:
+                stale = bool(d.value_ref) and df is not None and self._current_ref(df, a) != d.value_ref
+                if stale:
+                    state.stale = True
+                else:
+                    state.status = d.status or LEGACY_STATUS.get(d.decision, "pending")
+                    if state.status != "pending" and d.via_category and d.via_category != a.category:
+                        state.via_category = d.via_category
+            result[a.id] = state
+        return result
+
+    def describe(self, analysis: Analysis, anomalies: list[Anomaly]) -> dict[str, dict[str, Any]]:
+        """Champs « cas » ajoutés à chaque anomalie : statut, cas, autres détecteurs."""
+        everything = self._anomalies(analysis.id)
+        states = self.states(analysis, everything)
+        by_cell: dict[tuple[int, str], list[Anomaly]] = {}
+        by_row: dict[int, list[Anomaly]] = {}
+        for a in everything:
+            if a.row_index is None or states[a.id].status == "obsolete":
+                continue
+            if a.column_name:
+                by_cell.setdefault((a.row_index, a.column_name), []).append(a)
+            else:
+                by_row.setdefault(a.row_index, []).append(a)
+
+        def brief(items: list[Anomaly], exclude: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "anomaly_id": s.id,
+                    "category": s.category,
+                    "severity": s.severity,
+                    "status": states[s.id].status,
+                }
+                for s in items
+                if s.id != exclude
+            ]
+
+        out: dict[str, dict[str, Any]] = {}
+        for a in anomalies:
+            st = states.get(a.id, AnomalyState())
+            info: dict[str, Any] = {
+                "status": st.status,
+                "case_id": case_id_of(a),
+                "resolved_via": category_label(st.via_category) if st.via_category else None,
+                "stale_decision": st.stale,
+                "case_detectors": [],
+                "row_detectors": [],
+            }
+            if a.row_index is not None:
+                if a.column_name:
+                    info["case_detectors"] = brief(by_cell.get((a.row_index, a.column_name), []), a.id)
+                    info["row_detectors"] = brief(by_row.get(a.row_index, []), a.id)
+                else:
+                    info["case_detectors"] = brief(by_row.get(a.row_index, []), a.id)
+            out[a.id] = info
+        return out
+
+    # ============================================================== décisions
+    def new_batch(self) -> _Batch:
+        return _Batch()
+
+    def _siblings(self, anomaly: Anomaly) -> list[Anomaly]:
+        """Autres anomalies du même cas (même cellule ; ou autres anomalies de ligne)."""
+        query = self.db.query(Anomaly).filter(
+            Anomaly.analysis_id == anomaly.analysis_id,
+            Anomaly.row_index == anomaly.row_index,
+            Anomaly.id != anomaly.id,
+        )
+        if anomaly.column_name:
+            query = query.filter(Anomaly.column_name == anomaly.column_name)
+        else:
+            query = query.filter(Anomaly.column_name.is_(None))
+        return query.all()
+
+    def _row_level(self, analysis_id: str, row: int) -> list[Anomaly]:
+        return (
+            self.db.query(Anomaly)
+            .filter(
+                Anomaly.analysis_id == analysis_id,
+                Anomaly.row_index == row,
+                Anomaly.column_name.is_(None),
+            )
+            .all()
+        )
+
+    def _add_decision(
+        self,
+        analysis: Analysis,
+        anomaly: Anomaly,
+        verb: str,
+        status: str,
+        *,
+        action_id: str,
+        value_ref: str | None,
+        comment: str | None,
+        decided_by: str,
+        via: Anomaly,
+        batch: _Batch,
+    ) -> Decision:
+        row = Decision(
+            analysis_id=analysis.id,
+            anomaly_id=anomaly.id,
+            decision=verb,
+            status=status,
+            comment=comment or None,
+            decided_by=decided_by,
+            value_ref=value_ref,
+            case_id=case_id_of(via),
+            action_id=action_id,
+            via_category=via.category,
+        )
+        self.db.add(row)
+        batch.decided.add(anomaly.id)
+        return row
+
+    def decide(
+        self,
+        analysis: Analysis,
+        anomaly: Anomaly,
+        verb: str,
+        *,
+        corrected_value: str | None = None,
+        justification: str | None = None,
+        also_apply: list[str] | None = None,
+        decided_by: str = "agent_humain",
+        batch: _Batch,
+    ) -> int:
+        """Applique une décision au cas de `anomaly`. Renvoie le nombre d'anomalies fermées.
+
+        Ne fait pas de commit : appeler `finish(batch)` puis valider la transaction.
+        """
+        if anomaly.id in batch.decided:
+            return 0
+        if batch.states is None:
+            batch.states = self.states(analysis)
+        states = batch.states
+        justification = (justification or "").strip() or None
+        action_id = str(uuid.uuid4())
+        batch.action_ids.append(action_id)
+
+        df = self.working.effective(analysis)[0]
+        current_ref = self._current_ref(df, anomaly)
+        siblings = self._siblings(anomaly) if anomaly.row_index is not None else []
+        open_sibs = [s for s in siblings if states.get(s.id, AnomalyState()).status in OPEN | {"ignored"}]
+        old_text = (
+            None
+            if anomaly.row_index is None or not anomaly.column_name
+            else self.working.current_value(analysis, anomaly.row_index, anomaly.column_name)
+        )
+        log = Correction(
+            analysis_id=analysis.id,
+            anomaly_id=anomaly.id,
+            kind="decision",
+            row_index=anomaly.row_index,
+            column_name=anomaly.column_name,
+            old_value=old_text if anomaly.column_name else anomaly.current_value,
+            decision=verb,
+            justification=justification,
+            case_id=case_id_of(anomaly),
+            action_id=action_id,
+        )
+        closed: list[dict[str, Any]] = []
+
+        def close(target: Anomaly, status: str, value_ref: str | None, decision_verb: str = verb) -> None:
+            self._add_decision(
+                analysis,
+                target,
+                decision_verb,
+                status,
+                action_id=action_id,
+                value_ref=value_ref,
+                comment=justification,
+                decided_by=decided_by,
+                via=anomaly,
+                batch=batch,
+            )
+            closed.append({"anomaly_id": target.id, "category": target.category, "status": status})
+
+        new_value = canon(corrected_value) if corrected_value is not None else None
+        changes_value = (
+            verb == "approve"
+            and anomaly.row_index is not None
+            and bool(anomaly.column_name)
+            and new_value is not None
+            and new_value != current_ref
+        )
+
+        if verb == "approve" and changes_value:
+            # 1) Correction de la copie de travail + fermeture de tout le cas.
+            value = str(corrected_value).strip()
+            log.kind = "cell"
+            log.new_value = value
+            self.db.add(log)
+            self.db.flush()  # rend la correction visible pour la copie effective
+            df_after = self.working.effective(analysis)[0]
+            ref_after = self._current_ref(df_after, anomaly)
+            close(anomaly, "resolved_by_correction", ref_after)
+            for s in siblings:
+                if s.id not in batch.decided:
+                    close(s, "resolved_by_correction", ref_after)
+            batch.corrected_cells[(anomaly.row_index, anomaly.column_name)] = {  # type: ignore[index]
+                "action_id": action_id,
+                "log": log,
+                "via": anomaly,
+                "decided_by": decided_by,
+            }
+        elif verb == "approve":
+            # 2) Valeur confirmée sans changement : ferme les « à vérifier » du cas.
+            errors = [a for a in [anomaly, *open_sibs] if a.severity == "error"]
+            if errors and not justification:
+                raise HTTPException(
+                    status_code=http_status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "Justification obligatoire : cette cellule viole une règle certaine ("
+                        + ", ".join(sorted({category_label(e.category) for e in errors}))
+                        + "). Confirmer la valeur telle quelle doit être justifié."
+                    ),
+                )
+            if anomaly.row_index is None:
+                close(anomaly, "approved", None)
+            else:
+                close(anomaly, "value_confirmed", current_ref)
+                for s in open_sibs:
+                    if s.severity == "to_verify" and s.id not in batch.decided:
+                        close(s, "value_confirmed", current_ref)
+            self.db.add(log)
+        elif verb == "reject":
+            # 3) Faux positif : justification obligatoire, cascade choisie par l'utilisateur.
+            if not justification:
+                raise HTTPException(
+                    status_code=http_status.HTTP_400_BAD_REQUEST,
+                    detail="Une justification est obligatoire pour rejeter une anomalie (faux positif).",
+                )
+            chosen = (
+                {s.id for s in open_sibs if s.severity == "to_verify"}
+                if also_apply is None
+                else set(also_apply)
+            )
+            close(anomaly, "rejected", current_ref)
+            for s in open_sibs:
+                if s.id in chosen and s.id not in batch.decided:
+                    close(s, "rejected", current_ref)
+            self.db.add(log)
+        elif verb == "ignore":
+            # 4) Ignorer : tout le cas, sans justification ; reste visible (ambre).
+            close(anomaly, "ignored", current_ref)
+            for s in open_sibs:
+                if s.id not in batch.decided:
+                    close(s, "ignored", current_ref)
+            self.db.add(log)
+        else:
+            raise HTTPException(status_code=400, detail="Décision invalide.")
+
+        log.closed_json = json.dumps({"closed": closed}, ensure_ascii=False)
+        return len(closed)
+
+    # ============================================================ re-détection
+    def finish(self, analysis: Analysis, batch: _Batch) -> None:
+        """Après les corrections d'un lot : re-détection ciblée sur les cellules corrigées.
+
+        - nouvelles anomalies sur la valeur corrigée → ajoutées « en attente » ;
+        - anomalies de ligne (Isolation Forest, doublon) des lignes corrigées → réévaluées :
+          toujours signalées → « to_reevaluate », sinon → « resolved_by_correction ».
+        """
+        if not batch.corrected_cells:
+            return
+        self.db.flush()
+        df, deleted = self.working.effective(analysis)
+        positions = np.array([i for i in range(len(df)) if i not in deleted], dtype=int)
+        view = df.iloc[positions]
+        view.index = positions
+        existing = self._anomalies(analysis.id)
+        summary = {a.category: _extra(a) for a in existing if a.row_index is None and a.column_name is None}
+        dictionary = None
+        if analysis.dictionary_json:
+            try:
+                dictionary = SpssDictionary.model_validate_json(analysis.dictionary_json)
+            except ValueError:
+                dictionary = None
+
+        rows = sorted({r for r, _ in batch.corrected_cells})
+        # --- détecteurs de ligne (Isolation Forest, doublons), une seule fois pour le lot
+        if_flagged: set[int] | None = None
+        if_info = summary.get("outlier_iforest") or next(
+            (_extra(a) for a in existing if a.category == "outlier_iforest" and a.row_index is None), None
+        )
+        if if_info and if_info.get("features"):
+            results = self.outliers.detect_isolation_forest(view, list(if_info["features"]))
+            flag = next((a for a in results if a.row_index is None), None)
+            if_flagged = {int(positions[i]) for i in (flag.extra.get("all_row_indices", []) if flag else [])}
+        dup_mask = view.duplicated(keep=False)
+        dup_rows = {int(i) for i in view.index[dup_mask.to_numpy()]}
+        iqr_cols = set((summary.get("outlier_summary") or {}).get("iqr_columns_tested") or [])
+
+        new_rows: list[Anomaly] = []
+        for (row, column), info in batch.corrected_cells.items():
+            log: Correction = info["log"]
+            value_text = self.working.current_value(analysis, row, column)
+            ref = canon(value_text)
+            found: dict[str, DetectedAnomaly] = {}
+            # Détecteurs « ligne par ligne » sur la seule ligne corrigée
+            one = df.iloc[[row]]
+            candidates: list[DetectedAnomaly] = []
+            candidates += self.missing.detect_missing(one)
+            candidates += self.validation.validate(one, dictionary=dictionary)
+            candidates += self.coherence.detect_all(one)
+            candidates += self.yaml_rules.detect_all(one)
+            for det in candidates:
+                if det.category in SUMMARY_CATEGORIES or det.column_name != column:
+                    continue
+                if det.row_index not in (None, row):
+                    continue
+                if det.category not in found or det.row_index is not None:
+                    found[det.category] = det
+            # IQR : bornes calculées sur toute la colonne
+            if column in iqr_cols:
+                collector: dict[int, list[str]] = {}
+                iqr = self.outliers.detect_iqr(view.reset_index(drop=True), [column], collector=collector)
+                pos = int(np.searchsorted(positions, row))
+                if pos in collector:
+                    summ = next((a for a in iqr if a.row_index is None), None)
+                    low = (summ.extra or {}).get("low") if summ else None
+                    high = (summ.extra or {}).get("high") if summ else None
+                    bounds = f" hors de [{low:.2f} ; {high:.2f}]" if low is not None and high is not None else ""
+                    found["outlier_iqr"] = DetectedAnomaly(
+                        category="outlier_iqr",
+                        severity="to_verify",
+                        column_name=column,
+                        row_index=row,
+                        current_value=value_text,
+                        explanation=(
+                            f"Ligne {row + 1} · « {column} » = {value_text} : valeur corrigée encore atypique"
+                            f"{bounds} (IQR). À vérifier."
+                        ),
+                        proposed_action="verify",
+                        method="iqr_1_5",
+                        extra={"low": low, "high": high},
+                    )
+            new_cats: list[str] = []
+            for det in found.values():
+                extra = dict(det.extra or {})
+                extra.update({"detected_on": ref, "redetected": True, "action_id": info["action_id"]})
+                explanation = det.explanation
+                if det.row_index is None:
+                    explanation = f"Ligne {row + 1} · « {column} » : {explanation} (re-détection après correction)"
+                new_rows.append(
+                    Anomaly(
+                        analysis_id=analysis.id,
+                        category=det.category,
+                        severity=det.severity,
+                        column_name=column,
+                        row_index=row,
+                        current_value=value_text,
+                        explanation=explanation,
+                        proposed_action=det.proposed_action,
+                        method=det.method,
+                        extra_json=json.dumps(extra, ensure_ascii=False, default=str),
+                    )
+                )
+                new_cats.append(det.category)
+            payload = json.loads(log.closed_json or "{}")
+            payload["new"] = new_cats
+            log.closed_json = json.dumps(payload, ensure_ascii=False)
+
+        # --- anomalies de ligne des lignes corrigées : réévaluation
+        for row in rows:
+            first = next(info for (r, _), info in batch.corrected_cells.items() if r == row)
+            log = first["log"]
+            reevaluated: list[dict[str, Any]] = []
+            row_ref = self._row_signature(df, row)
+            present = set()
+            for a in self._row_level(analysis.id, row):
+                present.add(a.category)
+                if a.id in batch.decided:
+                    continue
+                still = (
+                    (if_flagged is not None and row in if_flagged)
+                    if a.category == "outlier_iforest"
+                    else (row in dup_rows if a.category == "duplicate" else True)
+                )
+                status = "to_reevaluate" if still else "resolved_by_correction"
+                self._add_decision(
+                    analysis,
+                    a,
+                    "approve",
+                    status,
+                    action_id=first["action_id"],
+                    value_ref=row_ref,
+                    comment="Réévaluation après correction d'une cellule de la ligne.",
+                    decided_by=first["decided_by"],
+                    via=first["via"],
+                    batch=batch,
+                )
+                reevaluated.append({"anomaly_id": a.id, "category": a.category, "status": status})
+            # Nouvelle détection de ligne qui n'existait pas avant
+            for category, flagged in (("outlier_iforest", if_flagged), ("duplicate", dup_rows)):
+                if flagged is None or row not in flagged or category in present:
+                    continue
+                new_rows.append(
+                    Anomaly(
+                        analysis_id=analysis.id,
+                        category=category,
+                        severity="to_verify" if category == "outlier_iforest" else "error",
+                        row_index=row,
+                        explanation=(
+                            f"Ligne {row + 1} : "
+                            + (
+                                "devenue atypique (Isolation Forest) après correction."
+                                if category == "outlier_iforest"
+                                else "devenue identique à une autre ligne après correction (doublon)."
+                            )
+                        ),
+                        proposed_action="verify",
+                        method="isolation_forest" if category == "outlier_iforest" else "exact_row_duplicate",
+                        extra_json=json.dumps(
+                            {"detected_on": row_ref, "redetected": True, "action_id": first["action_id"]}
+                        ),
+                    )
+                )
+                payload = json.loads(log.closed_json or "{}")
+                payload.setdefault("new", []).append(category)
+                log.closed_json = json.dumps(payload, ensure_ascii=False)
+            if reevaluated:
+                payload = json.loads(log.closed_json or "{}")
+                payload["reevaluated"] = reevaluated
+                log.closed_json = json.dumps(payload, ensure_ascii=False)
+        self.db.add_all(new_rows)
+
+    def forget_cache(self, analysis_id: str) -> None:
+        """À appeler si la transaction est annulée (numéros de journal réutilisables)."""
+        for key in [k for k in _EFFECTIVE_CACHE if k[0] == analysis_id]:
+            _EFFECTIVE_CACHE.pop(key, None)
+
+    # =============================================================== annulation
+    def undo(self, analysis: Analysis, anomaly: Anomaly, decided_by: str = "agent_humain") -> int:
+        """Annule l'action qui a produit la dernière décision de l'anomalie (sans commit)."""
+        last = (
+            self.db.query(Decision)
+            .filter(Decision.anomaly_id == anomaly.id, Decision.active.is_(True))
+            .order_by(Decision.created_at.desc())
+            .first()
+        )
+        if last is None:
+            raise HTTPException(status_code=400, detail="Aucune décision à annuler pour cette anomalie.")
+        return self._undo_action(analysis, last.action_id, fallback=last, note="Décision annulée")
+
+    def _undo_action(self, analysis: Analysis, action_id: str | None, fallback: Decision | None, note: str) -> int:
+        if action_id:
+            decisions = self.db.query(Decision).filter(Decision.action_id == action_id, Decision.active.is_(True)).all()
+            corrections = (
+                self.db.query(Correction).filter(Correction.action_id == action_id, Correction.active.is_(True)).all()
+            )
+        else:
+            decisions = [fallback] if fallback else []
+            corrections = []
+        for d in decisions:
+            d.active = False
+        for c in corrections:
+            c.active = False
+        first = corrections[0] if corrections else None
+        self.db.add(
+            Correction(
+                analysis_id=analysis.id,
+                anomaly_id=fallback.anomaly_id if fallback else None,
+                kind="undo",
+                row_index=first.row_index if first else None,
+                column_name=first.column_name if first else None,
+                decision="undo",
+                justification=note,
+                action_id=action_id,
+                closed_json=json.dumps({"reopened": [d.anomaly_id for d in decisions]}),
+            )
+        )
+        return len(decisions)
+
+    # ================================================================= doublons
+    def drop_duplicates(self, analysis: Analysis, decided_by: str = "agent_humain") -> int:
+        """Supprime (logiquement) les doublons ; ferme toutes les anomalies des lignes supprimées."""
+        groups = self.working.duplicate_groups(analysis)
+        to_drop = [i for group in groups for i in group[1:]]
+        if not to_drop:
+            raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail="Aucun doublon à supprimer.")
+        action_id = str(uuid.uuid4())
+        dropped = set(to_drop)
+        states = self.states(analysis)
+        closed: list[dict[str, Any]] = []
+        for a in self._anomalies(analysis.id):
+            st = states.get(a.id, AnomalyState()).status
+            if st == "obsolete":
+                continue
+            if a.row_index is not None and a.row_index in dropped:
+                status = "resolved_row_deleted"
+            elif a.category == "duplicate" and st in OPEN | {"ignored"}:
+                status = "resolved_by_correction"  # 1re occurrence conservée / résumé : plus de doublon
+            else:
+                continue
+            self.db.add(
+                Decision(
+                    analysis_id=analysis.id,
+                    anomaly_id=a.id,
+                    decision="delete",
+                    status=status,
+                    comment="Doublons supprimés de la copie de travail (première occurrence conservée).",
+                    decided_by=decided_by,
+                    case_id=case_id_of(a),
+                    action_id=action_id,
+                    via_category="duplicate",
+                )
+            )
+            closed.append({"anomaly_id": a.id, "category": a.category, "status": status})
+        self.db.add(
+            Correction(
+                analysis_id=analysis.id,
+                kind="drop_rows",
+                decision="delete",
+                new_value=f"{len(to_drop)} ligne(s) supprimée(s)",
+                justification="Doublons supprimés de la copie de travail (première occurrence conservée).",
+                rows_json=json.dumps({"rows": to_drop, "groups": len(groups)}),
+                action_id=action_id,
+                closed_json=json.dumps({"closed": closed}, ensure_ascii=False),
+            )
+        )
+        self.db.commit()
+        return len(to_drop)
+
+    def undo_drop(self, analysis: Analysis) -> int:
+        entry = (
+            self.db.query(Correction)
+            .filter(
+                Correction.analysis_id == analysis.id,
+                Correction.kind == "drop_rows",
+                Correction.active.is_(True),
+            )
+            .order_by(Correction.seq.desc())
+            .first()
+        )
+        if entry is None:
+            raise HTTPException(status_code=400, detail="Aucune suppression de doublons à annuler.")
+        restored = len(json.loads(entry.rows_json or "{}").get("rows", []))
+        if entry.action_id:
+            self._undo_action(analysis, entry.action_id, None, "Annulation de la suppression des doublons")
+        else:
+            entry.active = False
+        self.db.commit()
+        return restored
+
+    # ==================================================================== score
+    def current_score(self, analysis: Analysis) -> ScoreBreakdown | None:
+        """Score recalculé sur la copie de travail corrigée, en tenant compte des décisions.
+
+        - complétude / unicité : recalculées sur la copie de travail (lignes supprimées exclues) ;
+        - validité / cohérence : contrôles relancés ; les anomalies confirmées ou rejetées par
+          un humain ne pénalisent plus ;
+        - atypiques : signalements initiaux moins ceux qui ont été traités.
+        """
+        initial = (
+            ScoreBreakdown.model_validate_json(analysis.score_detail_json) if analysis.score_detail_json else None
+        )
+        has_activity = (
+            self.db.query(Decision.id).filter(Decision.analysis_id == analysis.id, Decision.active.is_(True)).first()
+            or self.db.query(Correction.seq)
+            .filter(Correction.analysis_id == analysis.id, Correction.active.is_(True), Correction.kind != "decision")
+            .first()
+        )
+        if not has_activity or initial is None:
+            return initial
+        view = self.working.materialize(analysis)
+        profile: DatasetProfile = self.profiling.profile(view)
+        dictionary = None
+        if analysis.dictionary_json:
+            try:
+                dictionary = SpssDictionary.model_validate_json(analysis.dictionary_json)
+            except ValueError:
+                dictionary = None
+        detected: list[DetectedAnomaly] = []
+        detected += self.validation.validate(view, dictionary=dictionary)
+        detected += self.coherence.detect_all(view)
+
+        anomalies = self._anomalies(analysis.id)
+        states = self.states(analysis, anomalies)
+        human: dict[str, int] = {}
+        handled: dict[tuple[str, str | None], int] = {}
+        for a in anomalies:
+            if a.row_index is None:
+                continue
+            st = states[a.id].status
+            if st in HUMAN_CLOSED:
+                human[a.category] = human.get(a.category, 0) + 1
+            if st in RESOLVED:
+                handled[(a.category, a.column_name)] = handled.get((a.category, a.column_name), 0) + 1
+        for det in detected:
+            if det.category == "coherence_summary":
+                det.extra["incoherence_count"] = max(
+                    0, int(det.extra.get("incoherence_count") or 0) - human.get("incoherence", 0)
+                )
+            if det.category == "validity_summary":
+                det.extra["invalid_cells"] = max(
+                    0, int(det.extra.get("invalid_cells") or 0) - human.get("invalid_domain", 0)
+                )
+        for a in anomalies:
+            if a.row_index is not None or a.category not in {"outlier_iqr", "outlier_iforest", "outlier_summary"}:
+                continue
+            extra = _extra(a)
+            if a.category != "outlier_summary":
+                extra["invalid_count"] = max(
+                    0, int(extra.get("invalid_count") or 0) - handled.get((a.category, a.column_name), 0)
+                )
+            detected.append(
+                DetectedAnomaly(
+                    category=a.category,
+                    severity=a.severity,  # type: ignore[arg-type]
+                    explanation=a.explanation,
+                    column_name=a.column_name,
+                    extra=extra,
+                )
+            )
+        return self.scoring.compute(profile, detected)
+

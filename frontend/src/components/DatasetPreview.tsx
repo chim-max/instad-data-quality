@@ -2,11 +2,21 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
-import { JustificationDialog } from "@/components/JustificationDialog";
-import { Badge, SectionCard, Spinner, Tone, categoryLabel, selectClass } from "@/components/ui";
+import { ChecklistItem, JustificationDialog } from "@/components/JustificationDialog";
+import { Badge, SectionCard, Spinner, categoryLabel, selectClass } from "@/components/ui";
+import {
+  ROW_GROUP_ORDER,
+  RowGroup,
+  STATUS_LABEL,
+  STATUS_TONE,
+  caseHasOpenError,
+  isOpen,
+  openCaseSiblings,
+  rowGroupOf,
+  statusOf,
+} from "@/lib/caseStatus";
 import {
   Anomaly,
-  AnomalyStatus,
   DatasetRow,
   DuplicateRow,
   DecisionInput,
@@ -29,49 +39,45 @@ const MAX_ROWS = 200;
 /** Taille de l'aperçu (premières lignes de la copie de travail). */
 const PREVIEW_ROWS = 30;
 
-/** Ordre de priorité quand une ligne porte plusieurs anomalies : l'attente l'emporte. */
-const STATUS_PRIORITY: AnomalyStatus[] = ["pending", "ignored", "rejected", "approved"];
-
-/** Couleurs par statut : en attente = rouge, approuvé = vert, rejeté = gris, ignoré = ambre. */
+/** Couleurs par groupe de ligne (statut agrégé = le plus strict des anomalies de la ligne). */
 const STATUS_STYLE: Record<
-  AnomalyStatus,
-  { label: string; legend: string; tone: Tone; row: string; edge: string; cell: string; swatch: string }
+  RowGroup,
+  { legend: string; row: string; edge: string; cell: string; swatch: string }
 > = {
-  pending: {
-    label: "En attente",
-    legend: "En attente",
-    tone: "error",
+  error: {
+    legend: "Erreur certaine en attente",
     row: "bg-[#FDECEC]",
     edge: "border-l-danger",
     cell: "bg-[#F6C6C6] font-semibold text-on-danger-container",
     swatch: "bg-danger",
   },
-  approved: {
-    label: "Approuvé",
-    legend: "Approuvé (corrigé)",
-    tone: "success",
+  verify: {
+    legend: "À vérifier",
+    row: "bg-[#FEF1EE]",
+    edge: "border-l-[#E8846F]",
+    cell: "bg-[#F9D6CC] font-semibold text-on-danger-container",
+    swatch: "bg-[#E8846F]",
+  },
+  ignored: {
+    legend: "Ignoré",
+    row: "bg-[#FEF6E0]",
+    edge: "border-l-warning",
+    cell: "bg-[#FCE3A7] font-semibold text-on-warning-container",
+    swatch: "bg-warning",
+  },
+  resolved: {
+    legend: "Résolu (corrigé / confirmé / supprimé)",
     row: "bg-[#E8F6EC]",
     edge: "border-l-success",
     cell: "bg-[#BFE6CB] font-semibold text-on-success-container",
     swatch: "bg-success",
   },
-  rejected: {
-    label: "Faux positif",
+  false_positive: {
     legend: "Rejeté (faux positif)",
-    tone: "neutral",
     row: "bg-[#F1F3F6]",
     edge: "border-l-outline",
     cell: "bg-[#E1E5EB] font-semibold text-on-surface-variant",
     swatch: "bg-outline",
-  },
-  ignored: {
-    label: "Ignoré",
-    legend: "Ignoré",
-    tone: "warning",
-    row: "bg-[#FEF6E0]",
-    edge: "border-l-warning",
-    cell: "bg-[#FCE3A7] font-semibold text-on-warning-container",
-    swatch: "bg-warning",
   },
 };
 
@@ -83,7 +89,18 @@ const DECISION_LABEL: Record<Decision, string> = {
 };
 
 /** Fenêtre de justification ouverte (une ligne ou une sélection). */
-type DialogState = { mode: "reject" | "validate"; indices: number[]; title: string; description?: string };
+type DialogState = {
+  mode: "reject" | "validate" | "confirm";
+  indices: number[];
+  title: string;
+  description?: string;
+  warning?: string;
+  checklist?: ChecklistItem[];
+  /** Sélection multiple : cases génériques « à vérifier » / « erreurs certaines ». */
+  bulk?: boolean;
+};
+const BULK_VERIFY = "__to_verify__";
+const BULK_ERROR = "__error__";
 
 /** Boutons-icônes de la colonne « Actions » (32 px). */
 const ICON_BTN =
@@ -103,20 +120,36 @@ const smallInput =
   "h-8 rounded-btn border border-outline-variant bg-surface-lowest px-2 text-body-sm text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:ring-2 focus:ring-primary";
 
 type Mark = {
-  status: AnomalyStatus;
+  /** Groupe le plus strict des anomalies de la ligne (vue courante). */
+  group: RowGroup;
+  /** Anomalie représentative (la plus stricte) : libellé du badge, « Résolu via ». */
+  rep: Anomaly | null;
   duplicate: boolean;
-  /** Statut le plus prioritaire par colonne concernée (cellule foncée). */
-  cells: Map<string, AnomalyStatus>;
+  /** Groupe le plus strict par colonne concernée (cellule foncée). */
+  cells: Map<string, RowGroup>;
   explanations: string[];
   /** Anomalies dont c'est la ligne propre (row_index) : actions possibles sur cette ligne. */
   own: Anomaly[];
 };
 
-const statusOf = (a: Anomaly): AnomalyStatus => a.status ?? "pending";
-/** Anomalies propres à la ligne encore en attente de décision. */
-const pendingOf = (mark: Mark) => mark.own.filter((a) => statusOf(a) === "pending");
-const stronger = (a: AnomalyStatus, b: AnomalyStatus) =>
-  STATUS_PRIORITY.indexOf(a) <= STATUS_PRIORITY.indexOf(b) ? a : b;
+const rank = (g: RowGroup) => ROW_GROUP_ORDER.indexOf(g);
+const stronger = (a: RowGroup, b: RowGroup) => (rank(a) <= rank(b) ? a : b);
+/** Anomalies propres à la ligne encore ouvertes (en attente / à réévaluer). */
+const pendingOf = (mark: Mark) => mark.own.filter((a) => isOpen(statusOf(a)));
+/**
+ * Une anomalie représentative par cas (cellule) : la décision s'applique au cas entier côté
+ * serveur, inutile (et faux) d'envoyer deux décisions pour la même cellule. Erreur certaine d'abord.
+ */
+function caseReps(list: Anomaly[]): Anomaly[] {
+  const byCase = new Map<string, Anomaly>();
+  for (const a of list) {
+    const key = a.case_id ?? a.id;
+    const prev = byCase.get(key);
+    if (!prev || (a.severity === "error" && prev.severity !== "error")) byCase.set(key, a);
+  }
+  return [...byCase.values()];
+}
+const severityText = (s: string) => (s === "error" ? "erreur certaine" : "à vérifier");
 const draftKey = (row: number, col: string) => `${row}|${col}`;
 
 /** Indices de lignes visés par une anomalie (groupe complet pour un doublon). */
@@ -212,18 +245,21 @@ export function DatasetPreview({
     if (!selected) return map;
     for (const a of anomalies) {
       if (selected !== ALL && a.category !== selected) continue;
-      const status = statusOf(a);
+      const group = rowGroupOf(a);
       for (const idx of rowsOf(a)) {
         let mark = map.get(idx);
         if (!mark) {
-          mark = { status, duplicate: false, cells: new Map(), explanations: [], own: [] };
+          mark = { group, rep: a, duplicate: false, cells: new Map(), explanations: [], own: [] };
           map.set(idx, mark);
         }
-        mark.status = stronger(mark.status, status);
+        if (rank(group) < rank(mark.group)) {
+          mark.group = group;
+          mark.rep = a;
+        }
         if (a.category === DUPLICATE) mark.duplicate = true;
         if (a.column_name) {
           const prev = mark.cells.get(a.column_name);
-          mark.cells.set(a.column_name, prev ? stronger(prev, status) : status);
+          mark.cells.set(a.column_name, prev ? stronger(prev, group) : group);
         }
         if (a.row_index === idx) mark.own.push(a);
         if (mark.explanations.length < 3 && !mark.explanations.includes(a.explanation)) {
@@ -241,8 +277,8 @@ export function DatasetPreview({
     return affected.filter((i) => shown.has(i)).length;
   }, [affected, baseRows]);
   const statusCounts = useMemo(() => {
-    const counts: Record<AnomalyStatus, number> = { pending: 0, approved: 0, rejected: 0, ignored: 0 };
-    for (const mark of marks.values()) counts[mark.status] += 1;
+    const counts: Record<RowGroup, number> = { error: 0, verify: 0, ignored: 0, resolved: 0, false_positive: 0 };
+    for (const mark of marks.values()) counts[mark.group] += 1;
     return counts;
   }, [marks]);
 
@@ -346,8 +382,16 @@ export function DatasetPreview({
     [...editableOf(mark).entries()].some(([col, kind]) => kind === "missing" && !draftOf(idx, col));
   const hasDraft = (idx: number, mark: Mark) => [...editableOf(mark).keys()].some((col) => draftOf(idx, col) !== "");
 
-  /** Enregistre une décision pour toutes les anomalies en attente des lignes données (un seul appel). */
-  async function submit(indices: number[], decision: Decision, comment?: string): Promise<boolean> {
+  /**
+   * Enregistre une décision pour chaque cas ouvert des lignes données (un seul appel, une décision
+   * par cellule : le serveur l'applique aux autres détecteurs du cas selon les règles).
+   */
+  async function submit(
+    indices: number[],
+    decision: Decision,
+    comment?: string,
+    alsoApply?: (rep: Anomaly) => string[] | undefined,
+  ): Promise<boolean> {
     const inputs: DecisionInput[] = [];
     let done = 0;
     let skipped = 0;
@@ -358,7 +402,7 @@ export function DatasetPreview({
         skipped += 1; // une valeur manquante doit être saisie avant de valider
         continue;
       }
-      for (const a of pendingOf(mark)) {
+      for (const a of caseReps(pendingOf(mark))) {
         const value = a.column_name ? draftOf(idx, a.column_name) : "";
         inputs.push({
           anomaly_id: a.id,
@@ -367,6 +411,7 @@ export function DatasetPreview({
           corrected_value: decision === "approve" && value ? value : undefined,
           decided_by: "agent_humain",
           apply_to_column: false,
+          also_apply: decision === "reject" && alsoApply ? alsoApply(a) : undefined,
         });
       }
       done += 1;
@@ -413,51 +458,138 @@ export function DatasetPreview({
     return `ligne ${idx + 1} · ${col} = ${value == null ? "manquant" : String(value)}`;
   }
 
-  function openDialog(mode: DialogState["mode"], indices: number[]) {
-    setDialogError(null);
-    const single = indices.length === 1;
-    if (mode === "reject") {
-      setDialog({
-        mode,
-        indices,
-        title: single ? `Rejeter l’anomalie — ${rowLabel(indices[0])}` : `Rejeter ${indices.length} lignes sélectionnées`,
-        description:
-          "Rejeter signifie que ce n’est pas une erreur (faux positif). La justification est conservée dans le journal.",
-      });
-    } else {
-      setDialog({
-        mode,
-        indices,
-        title: single ? `Valider la correction — ${rowLabel(indices[0])}` : `Valider ${indices.length} lignes sélectionnées`,
-        description: "La valeur saisie remplace la valeur actuelle dans la copie de travail (l’original n’est pas modifié).",
-      });
+  /** Autres détecteurs encore ouverts des cas d'une ligne, hors ceux déjà décidés directement. */
+  function siblingChecklist(idx: number): ChecklistItem[] {
+    const mark = marks.get(idx);
+    if (!mark) return [];
+    const reps = caseReps(pendingOf(mark));
+    const direct = new Set(reps.map((a) => a.id));
+    const items = new Map<string, ChecklistItem>();
+    for (const rep of reps) {
+      for (const d of openCaseSiblings(rep)) {
+        if (direct.has(d.anomaly_id) || items.has(d.anomaly_id)) continue;
+        items.set(d.anomaly_id, {
+          id: d.anomaly_id,
+          label: `${categoryLabel(d.category)} (${severityText(d.severity)})${rep.column_name ? ` — ${rep.column_name}` : ""}`,
+          // Coché par défaut pour « à vérifier », décoché pour une erreur certaine.
+          checked: d.severity !== "error",
+        });
+      }
     }
+    return [...items.values()];
   }
 
-  /** Valider : commentaire facultatif proposé seulement si une valeur a été modifiée. */
+  /** Erreurs certaines encore ouvertes des cas d'une ligne (confirmer sans changement). */
+  function openErrorsOf(idx: number): string[] {
+    const mark = marks.get(idx);
+    if (!mark) return [];
+    const labels = new Set<string>();
+    for (const rep of caseReps(pendingOf(mark))) {
+      if (!caseHasOpenError(rep)) continue;
+      if (rep.column_name && draftOf(idx, rep.column_name)) continue; // valeur modifiée : pas une confirmation
+      if (rep.severity === "error") labels.add(categoryLabel(rep.category));
+      for (const d of openCaseSiblings(rep)) if (d.severity === "error") labels.add(categoryLabel(d.category));
+    }
+    return [...labels];
+  }
+
+  function openReject(indices: number[]) {
+    setDialogError(null);
+    const single = indices.length === 1;
+    const checklist = single ? siblingChecklist(indices[0]) : [];
+    const hasSiblings = !single && indices.some((i) => siblingChecklist(i).length > 0);
+    setDialog({
+      mode: "reject",
+      indices,
+      title: single ? `Rejeter l’anomalie — ${rowLabel(indices[0])}` : `Rejeter ${indices.length} lignes sélectionnées`,
+      description:
+        "Rejeter signifie que ce n’est pas une erreur (faux positif). La justification est conservée dans le journal.",
+      checklist: single
+        ? checklist
+        : hasSiblings
+          ? [
+              { id: BULK_VERIFY, label: "Autres détecteurs « à vérifier » des mêmes cellules", checked: true },
+              { id: BULK_ERROR, label: "Autres erreurs certaines des mêmes cellules", checked: false },
+            ]
+          : [],
+      bulk: !single,
+    });
+  }
+
+  /**
+   * Valider : valeur modifiée → commentaire facultatif ; valeur inchangée sur une cellule qui viole
+   * une règle certaine → justification obligatoire avec avertissement ; sinon envoi direct.
+   */
   function validate(indices: number[]) {
+    setDialogError(null);
+    const single = indices.length === 1;
+    const errors = [...new Set(indices.flatMap((i) => openErrorsOf(i)))];
+    if (errors.length > 0) {
+      setDialog({
+        mode: "confirm",
+        indices,
+        title: single ? `Confirmer la valeur — ${rowLabel(indices[0])}` : `Valider ${indices.length} lignes sélectionnées`,
+        description: "Les détecteurs « à vérifier » du même cas seront fermés (valeur confirmée).",
+        warning: `Attention : cette cellule viole une règle certaine (${errors.join(", ")}). Confirmer la valeur telle quelle doit être justifié.`,
+      });
+      return;
+    }
     const changed = indices.some((idx) => {
       const mark = marks.get(idx);
       return mark ? hasDraft(idx, mark) : false;
     });
-    if (changed) openDialog("validate", indices);
-    else void submit(indices, "approve");
+    if (!changed) {
+      void submit(indices, "approve");
+      return;
+    }
+    setDialog({
+      mode: "validate",
+      indices,
+      title: single ? `Valider la correction — ${rowLabel(indices[0])}` : `Valider ${indices.length} lignes sélectionnées`,
+      description:
+        "La valeur saisie remplace la valeur actuelle dans la copie de travail (l’original n’est pas modifié). " +
+        "Les autres détecteurs de la cellule sont fermés et la détection est relancée sur la nouvelle valeur.",
+    });
   }
 
-  async function confirmDialog(text: string) {
+  async function confirmDialog(text: string, checkedIds: string[]) {
     if (!dialog) return;
-    const ok = await submit(dialog.indices, dialog.mode === "reject" ? "reject" : "approve", text);
+    const checked = new Set(checkedIds);
+    let alsoApply: ((rep: Anomaly) => string[] | undefined) | undefined;
+    if (dialog.mode === "reject") {
+      alsoApply = (rep) =>
+        openCaseSiblings(rep)
+          .filter((d) =>
+            dialog.bulk
+              ? checked.has(d.severity === "error" ? BULK_ERROR : BULK_VERIFY)
+              : checked.has(d.anomaly_id),
+          )
+          .map((d) => d.anomaly_id);
+    }
+    const ok = await submit(dialog.indices, dialog.mode === "reject" ? "reject" : "approve", text, alsoApply);
     if (ok) setDialog(null);
   }
 
+  /** Annule la décision de chaque cas de la ligne (ses autres détecteurs sont rouverts aussi). */
   async function undoRow(idx: number, mark: Mark) {
-    const decided = mark.own.filter((a) => statusOf(a) !== "pending");
+    const decided = caseReps(mark.own.filter((a) => !isOpen(statusOf(a))));
     if (decided.length === 0) return;
     setBusy(true);
     setActionError(null);
     setNotice(null);
     try {
-      for (const a of decided) await undoDecision(analysisId, a.id);
+      let reopened = 0;
+      let lastError: unknown = null;
+      for (const a of decided) {
+        try {
+          await undoDecision(analysisId, a.id);
+          reopened += 1;
+        } catch (err) {
+          // Déjà rouverte par l'annulation d'un autre cas de la même action : on continue.
+          lastError = err;
+        }
+      }
+      if (reopened === 0 && lastError) throw lastError;
       setNotice(`Ligne ${idx + 1} : décision annulée, de nouveau en attente.`);
       await onChanged();
     } catch (err) {
@@ -565,7 +697,7 @@ export function DatasetPreview({
           </div>
           {/* Légende des statuts */}
           <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-body-sm text-on-surface-variant" aria-label="Légende des statuts">
-            {STATUS_PRIORITY.map((s) => (
+            {ROW_GROUP_ORDER.map((s) => (
               <li key={s} className="inline-flex items-center gap-2">
                 <span className={`h-3 w-3 rounded-sm ${STATUS_STYLE[s].swatch}`} aria-hidden="true" />
                 {STATUS_STYLE[s].legend}
@@ -620,7 +752,7 @@ export function DatasetPreview({
                 type="button"
                 className={smallDanger}
                 disabled={busyAny}
-                onClick={() => openDialog("reject", selection)}
+                onClick={() => openReject(selection)}
               >
                 <Icon name="x" className="h-4 w-4" />
                 Rejeter
@@ -698,11 +830,13 @@ export function DatasetPreview({
               const found = highlightOn ? marks.get(idx) : undefined;
               // En mode doublons, toute ligne affichée fait partie d'un groupe.
               const mark: Mark | undefined =
-                found ?? (dupRow ? { status: "pending", duplicate: true, cells: new Map(), explanations: [], own: [] } : undefined);
-              const style = mark ? STATUS_STYLE[mark.status] : null;
+                found ??
+                (dupRow ? { group: "error", rep: null, duplicate: true, cells: new Map(), explanations: [], own: [] } : undefined);
+              const style = mark ? STATUS_STYLE[mark.group] : null;
+              const repStatus = mark?.rep ? statusOf(mark.rep) : "pending";
               const flashing = flashRow === idx;
               const canAct = withActions && mark ? pendingOf(mark).length > 0 : false;
-              const canUndo = withActions && mark && !canAct ? mark.own.some((a) => statusOf(a) !== "pending") : false;
+              const canUndo = withActions && mark && !canAct ? mark.own.some((a) => !isOpen(statusOf(a))) : false;
               const editable = canAct && mark ? editableOf(mark) : null;
               const needsValue = canAct && mark ? missingEmpty(idx, mark) : false;
               // Fond opaque pour la colonne « Actions » collée à droite.
@@ -748,9 +882,9 @@ export function DatasetPreview({
                         </span>
                       ) : (
                         <span
-                          className={mark.status === "pending" ? "text-danger" : "text-on-surface-variant"}
+                          className={isOpen(repStatus) ? "text-danger" : "text-on-surface-variant"}
                           role="img"
-                          aria-label={`Anomalie — ${STATUS_STYLE[mark.status].label}`}
+                          aria-label={`Anomalie — ${STATUS_LABEL[repStatus]}`}
                         >
                           <Icon name="alert" className="h-4 w-4" />
                         </span>
@@ -762,7 +896,16 @@ export function DatasetPreview({
                   </td>
                   {highlightOn ? (
                     <td className="whitespace-nowrap px-3 py-1.5">
-                      {mark ? <Badge tone={STATUS_STYLE[mark.status].tone}>{STATUS_STYLE[mark.status].label}</Badge> : null}
+                      {mark ? (
+                        <span className="inline-flex flex-col items-start gap-0.5">
+                          <Badge tone={STATUS_TONE[repStatus]}>{STATUS_LABEL[repStatus]}</Badge>
+                          {mark.rep?.resolved_via && !isOpen(repStatus) ? (
+                            <span className="text-label-sm text-on-surface-variant">
+                              Résolu via : {mark.rep.resolved_via}
+                            </span>
+                          ) : null}
+                        </span>
+                      ) : null}
                     </td>
                   ) : null}
                   {columns.map((col) => {
@@ -826,7 +969,7 @@ export function DatasetPreview({
                             disabled={busyAny}
                             title={`Rejeter la ligne ${idx + 1} (faux positif)`}
                             aria-label={`Rejeter la ligne ${idx + 1}`}
-                            onClick={() => openDialog("reject", [idx])}
+                            onClick={() => openReject([idx])}
                           >
                             <Icon name="x" className="h-4 w-4" />
                           </button>
@@ -907,6 +1050,13 @@ export function DatasetPreview({
           mode={dialog.mode}
           title={dialog.title}
           description={dialog.description}
+          warning={dialog.warning}
+          checklist={dialog.checklist}
+          checklistTitle={
+            dialog.bulk
+              ? "Ces cellules sont aussi signalées par d’autres détecteurs. Appliquer aussi à celles-ci ?"
+              : "Cette cellule est aussi signalée par les détecteurs ci-dessous. Appliquer aussi à celles-ci ?"
+          }
           busy={busy === true}
           error={dialogError}
           onCancel={() => {

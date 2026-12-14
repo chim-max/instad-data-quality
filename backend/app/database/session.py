@@ -33,14 +33,30 @@ def _ensure_sqlite_columns() -> None:
     if not str(engine.url).startswith("sqlite"):
         return
     inspector = inspect(engine)
-    if "analyses" not in inspector.get_table_names():
+    tables = inspector.get_table_names()
+    if "analyses" not in tables:
         return
-    existing = {col["name"] for col in inspector.get_columns("analyses")}
+    # Colonnes ajoutées au fil des versions : (table, colonne, type SQL)
+    additions = [
+        ("analyses", "dictionary_json", "TEXT"),
+        ("analyses", "preview_json", "TEXT"),
+        ("decisions", "status", "VARCHAR(32)"),
+        ("decisions", "value_ref", "TEXT"),
+        ("decisions", "case_id", "VARCHAR(300)"),
+        ("decisions", "action_id", "VARCHAR(36)"),
+        ("decisions", "via_category", "VARCHAR(64)"),
+        ("decisions", "active", "BOOLEAN NOT NULL DEFAULT 1"),
+        ("corrections", "case_id", "VARCHAR(300)"),
+        ("corrections", "action_id", "VARCHAR(36)"),
+        ("corrections", "closed_json", "TEXT"),
+    ]
     with engine.begin() as conn:
-        if "dictionary_json" not in existing:
-            conn.execute(text("ALTER TABLE analyses ADD COLUMN dictionary_json TEXT"))
-        if "preview_json" not in existing:
-            conn.execute(text("ALTER TABLE analyses ADD COLUMN preview_json TEXT"))
+        for table, column, sql_type in additions:
+            if table not in tables:
+                continue
+            existing = {col["name"] for col in inspector.get_columns(table)}
+            if column not in existing:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
 
 
 def init_db() -> None:

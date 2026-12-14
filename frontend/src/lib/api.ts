@@ -13,11 +13,37 @@ export interface Anomaly {
   proposed_action: ProposedAction;
   method?: string | null;
   extra?: Record<string, unknown> | null;
-  /** Statut de validation humaine (dernière décision enregistrée). */
+  /** Statut de validation humaine (dernière décision active et non obsolète). */
   status?: AnomalyStatus;
+  /** Cas = cellule « ligne:colonne » (« ligne:* » pour une anomalie de ligne). */
+  case_id?: string | null;
+  /** Autres détecteurs signalant la même cellule (ou la même ligne). */
+  case_detectors?: CaseDetector[];
+  /** Anomalies de ligne (Isolation Forest, doublon) liées à toutes les cellules de la ligne. */
+  row_detectors?: CaseDetector[];
+  /** « Résolu via : Incohérence » quand le cas a été décidé depuis une autre catégorie. */
+  resolved_via?: string | null;
+  /** Une décision existait mais la valeur a changé depuis : de nouveau à traiter. */
+  stale_decision?: boolean;
 }
 
-export type AnomalyStatus = "pending" | "approved" | "rejected" | "ignored";
+export interface CaseDetector {
+  anomaly_id: string;
+  category: string;
+  severity: Severity;
+  status: AnomalyStatus;
+}
+
+export type AnomalyStatus =
+  | "pending"
+  | "to_reevaluate"
+  | "ignored"
+  | "rejected"
+  | "approved"
+  | "resolved_by_correction"
+  | "value_confirmed"
+  | "resolved_row_deleted"
+  | "obsolete";
 
 export interface ColumnProfile {
   name: string;
@@ -248,6 +274,14 @@ export interface Decision {
   decided_by: string;
   created_at: string;
   cascaded_count?: number;
+  /** Statut appliqué (resolved_by_correction, value_confirmed, …). */
+  status?: AnomalyStatus | null;
+  case_id?: string | null;
+  action_id?: string | null;
+  /** Catégorie depuis laquelle le cas a été décidé (« Résolu via »). */
+  via_category?: string | null;
+  /** false = décision annulée (undo) : ignorée. */
+  active?: boolean;
 }
 
 export async function listDecisions(id: string): Promise<Decision[]> {
@@ -264,6 +298,7 @@ export async function createDecision(
     corrected_value?: string;
     decided_by?: string;
     apply_to_column?: boolean;
+    also_apply?: string[];
   },
 ): Promise<Decision> {
   const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions`, {
@@ -281,6 +316,14 @@ export interface DecisionInput {
   corrected_value?: string;
   decided_by?: string;
   apply_to_column?: boolean;
+  /** Rejeter : autres anomalies de la même cellule à rejeter aussi (cases cochées). */
+  also_apply?: string[];
+}
+
+/** Score initial (import) et score actuel (copie de travail corrigée + décisions). */
+export async function getScore(id: string): Promise<{ initial: ScoreBreakdown | null; current: ScoreBreakdown | null }> {
+  const res = await fetch(`${API_URL}/analyses/${id}/score`, { cache: "no-store" });
+  return handle(res);
 }
 
 /** Plusieurs décisions en une seule transaction (tout ou rien). */

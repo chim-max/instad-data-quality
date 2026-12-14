@@ -153,7 +153,7 @@ function ValidationPageInner() {
   const decisionByAnomaly = useMemo(() => {
     const map = new Map<string, Decision>();
     for (const d of decisions) {
-      if (!d.anomaly_id) continue;
+      if (!d.anomaly_id || d.active === false) continue; // décision annulée : ignorée
       // La dernière décision l'emporte ; « pending » = décision annulée → de nouveau à traiter.
       if (d.decision === "pending") map.delete(d.anomaly_id);
       else map.set(d.anomaly_id, d);

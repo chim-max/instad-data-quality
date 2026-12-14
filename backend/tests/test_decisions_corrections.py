@@ -58,7 +58,8 @@ def test_new_anomalies_are_pending(client, sample_csv):
 @pytest.mark.parametrize(
     ("decision", "comment", "expected"),
     [
-        ("approve", None, "approved"),
+        # Doublon = erreur certaine : confirmer la valeur exige une justification
+        ("approve", "Deux ménages distincts aux réponses identiques.", "value_confirmed"),
         ("reject", "Faux positif : valeur vérifiée sur le questionnaire papier.", "rejected"),
         ("ignore", None, "ignored"),
     ],
@@ -94,9 +95,10 @@ def test_undo_decision_returns_to_pending(client, sample_csv):
     _decide(client, analysis["id"], target["id"], "ignore")
     assert client.delete(url).status_code == 200
     assert _status(client, analysis["id"], target["id"]) == "pending"
-    # L'historique est conservé (décision + annulation)
+    # L'historique est conservé : la décision reste, désactivée
     history = client.get(f"/api/v1/analyses/{analysis['id']}/decisions").json()
-    assert [d["decision"] for d in history if d["anomaly_id"] == target["id"]] == ["ignore", "pending"]
+    mine = [d for d in history if d["anomaly_id"] == target["id"]]
+    assert [(d["decision"], d["active"]) for d in mine] == [("ignore", False)]
 
 
 def test_inline_correction_updates_working_copy_and_log(client, sample_csv, tmp_data_dirs):
@@ -112,6 +114,7 @@ def test_inline_correction_updates_working_copy_and_log(client, sample_csv, tmp_
     )
     assert response.status_code == 201, response.text
     assert _row(client, analysis["id"], row_index)["region"] == "Tadjourah"
+    assert _status(client, analysis["id"], missing["id"]) == "resolved_by_correction"
 
     log = client.get(f"/api/v1/analyses/{analysis['id']}/corrections/log").json()
     entry = next(e for e in log if e["anomaly_id"] == missing["id"])
@@ -119,11 +122,13 @@ def test_inline_correction_updates_working_copy_and_log(client, sample_csv, tmp_
     assert (entry["row_index"], entry["column_name"]) == (row_index, "region")
     assert (entry["old_value"], entry["new_value"]) == (None, "Tadjourah")
     assert entry["decision"] == "approve" and entry["justification"] == "Vu sur le terrain"
-    assert entry["created_at"]
+    assert entry["created_at"] and entry["case_id"] == f"{row_index}:region"
+    assert "missing → resolved_by_correction" in entry["detectors_closed"]
 
     # Annuler la décision retire la correction de la copie de travail
     client.delete(f"/api/v1/analyses/{analysis['id']}/decisions/{missing['id']}")
     assert _row(client, analysis["id"], row_index)["region"] is None
+    assert _status(client, analysis["id"], missing["id"]) == "pending"
 
     # Le fichier original n'a jamais bougé
     original = next(Path(tmp_data_dirs.originals_dir).iterdir())
@@ -178,8 +183,9 @@ def test_remove_duplicates_then_undo(client, sample_csv):
     assert rows["total_rows"] == 3 and rows["deleted_rows"] == 2
     assert [r["row_index"] for r in rows["rows"]] == [0, 1, 2]  # la 1re occurrence (1) est conservée
     assert client.post(f"{base}/duplicates/remove").status_code == 400  # plus aucun doublon
-    duplicate_statuses = {a["status"] for a in _row_level(_anomalies(client, analysis["id"]), "duplicate")}
-    assert duplicate_statuses == {"approved"}
+    by_row = {a["row_index"]: a["status"] for a in _row_level(_anomalies(client, analysis["id"]), "duplicate")}
+    # lignes supprimées → resolved_row_deleted ; 1re occurrence conservée → plus de doublon
+    assert by_row == {1: "resolved_by_correction", 3: "resolved_row_deleted", 4: "resolved_row_deleted"}
     assert any(e["kind"] == "drop_rows" for e in client.get(f"{base}/corrections/log").json())
 
     undone = client.post(f"{base}/duplicates/undo")
@@ -230,7 +236,7 @@ def test_batch_decisions_persist_and_are_all_or_nothing(client, sample_csv):
         json={"decisions": [
             {"anomaly_id": first["id"], "decision": "ignore"},
             {"anomaly_id": second["id"], "decision": "reject", "comment": "Faux positif confirmé."},
-            {"anomaly_id": third["id"], "decision": "approve"},
+            {"anomaly_id": third["id"], "decision": "approve", "comment": "Doublon légitime."},
         ]},
     )
     assert accepted.status_code == 201, accepted.text
@@ -240,7 +246,7 @@ def test_batch_decisions_persist_and_are_all_or_nothing(client, sample_csv):
     assert (statuses[first["id"]], statuses[second["id"]], statuses[third["id"]]) == (
         "ignored",
         "rejected",
-        "approved",
+        "value_confirmed",
     )
     assert client.post(f"{base}/decisions/batch", json={"decisions": []}).status_code == 422
 
@@ -252,7 +258,7 @@ def test_remove_duplicates_resolves_every_duplicate_anomaly(client, sample_csv):
     assert any(a["row_index"] is None for a in duplicates)  # résumé + détails
     client.post(f"{base}/duplicates/remove")
     after = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
-    assert {after[a["id"]] for a in duplicates} == {"approved"}
+    assert {after[a["id"]] for a in duplicates} == {"resolved_by_correction", "resolved_row_deleted"}
     client.post(f"{base}/duplicates/undo")
     after = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
     assert {after[a["id"]] for a in duplicates} == {"pending"}

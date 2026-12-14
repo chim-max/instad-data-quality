@@ -23,16 +23,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.security import get_extension
-from app.models.analysis import Analysis, Anomaly, Correction, Decision
+from app.models.analysis import Analysis, Correction
 from app.services.file_service import FileService
-
-# Statut d'une anomalie = dernière décision enregistrée (aucune décision → « pending »).
-DECISION_TO_STATUS = {
-    "approve": "approved",
-    "reject": "rejected",
-    "ignore": "ignored",
-    "pending": "pending",
-}
 
 # Entrées du journal qui modifient réellement la copie de travail.
 _EFFECT_KINDS = ("cell", "fill_column", "drop_rows")
@@ -58,20 +50,6 @@ def cached_working_frame(files: FileService, path: Path) -> pd.DataFrame:
         frame = files.load_dataframe(path).reset_index(drop=True)
         _remember(_FRAME_CACHE, key, frame)
     return frame
-
-
-def latest_statuses(db: Session, analysis_id: str) -> dict[str, str]:
-    """{anomaly_id: pending|approved|rejected|ignored} d'après la dernière décision."""
-    rows = (
-        db.query(Decision.anomaly_id, Decision.decision)
-        .filter(Decision.analysis_id == analysis_id, Decision.anomaly_id.isnot(None))
-        .order_by(Decision.created_at.asc())
-        .all()
-    )
-    statuses: dict[str, str] = {}
-    for anomaly_id, decision in rows:
-        statuses[anomaly_id] = DECISION_TO_STATUS.get(decision, "pending")
-    return statuses
 
 
 def _cell_text(value: Any) -> str | None:
@@ -192,67 +170,6 @@ class WorkingCopyService:
             .all()
         )
 
-    # ----------------------------------------------------- décisions → journal
-    def log_decision(
-        self,
-        analysis: Analysis,
-        anomaly: Anomaly,
-        decision: str,
-        corrected_value: str | None,
-        justification: str | None,
-    ) -> None:
-        """Trace une décision ; « approve » + valeur corrigée modifie la copie de travail.
-
-        Ne fait pas de commit : l'appelant valide la transaction.
-        """
-        has_value = corrected_value is not None and corrected_value.strip() != ""
-        if decision == "approve" and has_value and anomaly.column_name:
-            kind = "cell" if anomaly.row_index is not None else "fill_column"
-        else:
-            kind = "decision"
-        old = (
-            self.current_value(analysis, anomaly.row_index, anomaly.column_name)
-            if anomaly.row_index is not None
-            else anomaly.current_value
-        )
-        self.db.add(
-            Correction(
-                analysis_id=analysis.id,
-                anomaly_id=anomaly.id,
-                kind=kind,
-                row_index=anomaly.row_index,
-                column_name=anomaly.column_name,
-                old_value=old,
-                new_value=corrected_value.strip() if has_value else None,
-                decision=decision,
-                justification=justification or None,
-            )
-        )
-
-    def undo_anomaly(self, analysis: Analysis, anomaly: Anomaly) -> None:
-        """Annule les modifications liées à une anomalie (sans commit)."""
-        for entry in (
-            self.db.query(Correction)
-            .filter(
-                Correction.analysis_id == analysis.id,
-                Correction.anomaly_id == anomaly.id,
-                Correction.active.is_(True),
-            )
-            .all()
-        ):
-            entry.active = False
-        self.db.add(
-            Correction(
-                analysis_id=analysis.id,
-                anomaly_id=anomaly.id,
-                kind="undo",
-                row_index=anomaly.row_index,
-                column_name=anomaly.column_name,
-                decision="pending",
-                justification="Décision annulée",
-            )
-        )
-
     # ---------------------------------------------------------------- doublons
     def duplicate_groups(self, analysis: Analysis) -> list[list[int]]:
         """Groupes de lignes identiques encore présents (numéros de ligne 0-based, triés)."""
@@ -289,79 +206,6 @@ class WorkingCopyService:
             .order_by(Correction.seq.desc())
             .first()
         )
-
-    def drop_duplicates(self, analysis: Analysis, decided_by: str = "agent_humain") -> int:
-        """Supprime (logiquement) les doublons de la copie de travail ; garde la 1re occurrence."""
-        groups = self.duplicate_groups(analysis)
-        to_drop = [i for group in groups for i in group[1:]]
-        if not to_drop:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Aucun doublon à supprimer.")
-
-        # Les anomalies « doublon » encore en attente passent en « approuvé ».
-        statuses = latest_statuses(self.db, analysis.id)
-        pending_ids = [
-            a.id
-            for a in self.db.query(Anomaly)
-            .filter(Anomaly.analysis_id == analysis.id, Anomaly.category == "duplicate")
-            .all()
-            if statuses.get(a.id, "pending") == "pending"
-        ]
-        note = "Doublons supprimés de la copie de travail (première occurrence conservée)."
-        for anomaly_id in pending_ids:
-            self.db.add(
-                Decision(
-                    analysis_id=analysis.id,
-                    anomaly_id=anomaly_id,
-                    decision="approve",
-                    comment=note,
-                    decided_by=decided_by,
-                )
-            )
-        self.db.add(
-            Correction(
-                analysis_id=analysis.id,
-                kind="drop_rows",
-                decision="delete",
-                new_value=f"{len(to_drop)} ligne(s) supprimée(s)",
-                justification=note,
-                rows_json=json.dumps({"rows": to_drop, "anomalies": pending_ids, "groups": len(groups)}),
-            )
-        )
-        self.db.commit()
-        return len(to_drop)
-
-    def undo_drop(self, analysis: Analysis, decided_by: str = "agent_humain") -> int:
-        """Annule la dernière suppression de doublons (les lignes réapparaissent)."""
-        entry = self._last_drop(analysis.id)
-        if entry is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Aucune suppression de doublons à annuler.",
-            )
-        payload = json.loads(entry.rows_json or "{}")
-        entry.active = False
-        for anomaly_id in payload.get("anomalies", []):
-            self.db.add(
-                Decision(
-                    analysis_id=analysis.id,
-                    anomaly_id=anomaly_id,
-                    decision="pending",
-                    comment="Suppression des doublons annulée.",
-                    decided_by=decided_by,
-                )
-            )
-        restored = len(payload.get("rows", []))
-        self.db.add(
-            Correction(
-                analysis_id=analysis.id,
-                kind="undo",
-                decision="restore",
-                new_value=f"{restored} ligne(s) restaurée(s)",
-                justification="Annulation de la suppression des doublons",
-            )
-        )
-        self.db.commit()
-        return restored
 
     # ------------------------------------------------------------------ export
     def export(self, analysis: Analysis) -> Path:

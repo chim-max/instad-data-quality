@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
@@ -22,6 +23,8 @@ from app.schemas.analysis import (
     DecisionCreate,
     DecisionOut,
     DuplicatesOut,
+    ScoreOut,
+    ScoreBreakdown,
     SpssDictionary,
 )
 from app.services.analysis_service import AnalysisService
@@ -170,6 +173,7 @@ def create_decision(
         corrected_value=body.corrected_value,
         decided_by=body.decided_by,
         apply_to_column=body.apply_to_column,
+        also_apply=body.also_apply,
     )
     out = DecisionOut.model_validate(row)
     out.cascaded_count = cascaded
@@ -195,9 +199,9 @@ def undo_decision(
     anomaly_id: str,
     service: AnalysisService = Depends(get_analysis_service),
 ) -> dict:
-    """« Annuler la décision » : l'anomalie repasse en attente (historique conservé)."""
-    service.corrections.undo_decision(analysis_id, anomaly_id)
-    return {"anomaly_id": anomaly_id, "status": "pending", "message": "Décision annulée."}
+    """« Annuler la décision » : annule toute l'action (cas, correction, re-détection)."""
+    reopened = service.corrections.undo_decision(analysis_id, anomaly_id)
+    return {"anomaly_id": anomaly_id, "reopened": reopened, "message": "Décision annulée."}
 
 
 @router.get("/{analysis_id}/duplicates", response_model=DuplicatesOut)
@@ -225,7 +229,7 @@ def remove_duplicates(
     service: AnalysisService = Depends(get_analysis_service),
 ) -> dict:
     """Supprime les doublons de la copie de travail (1re occurrence conservée). Original intact."""
-    removed = service.working.drop_duplicates(_analysis_or_404(service, analysis_id))
+    removed = service.cases.drop_duplicates(_analysis_or_404(service, analysis_id))
     return {"removed": removed, "message": f"{removed} doublon(s) supprimé(s) de la copie de travail."}
 
 
@@ -234,7 +238,7 @@ def undo_remove_duplicates(
     analysis_id: str,
     service: AnalysisService = Depends(get_analysis_service),
 ) -> dict:
-    restored = service.working.undo_drop(_analysis_or_404(service, analysis_id))
+    restored = service.cases.undo_drop(_analysis_or_404(service, analysis_id))
     return {"restored": restored, "message": f"{restored} ligne(s) restaurée(s)."}
 
 
@@ -243,9 +247,32 @@ def correction_log(
     analysis_id: str,
     service: AnalysisService = Depends(get_analysis_service),
 ) -> list[CorrectionOut]:
-    """Journal : ligne, colonne, ancienne/nouvelle valeur, décision, justification, horodatage."""
+    """Journal d'audit : cas, ligne, colonne, ancienne/nouvelle valeur, décision, justification,
+    détecteurs fermés, nouvelles détections, horodatage."""
     _analysis_or_404(service, analysis_id)
-    return [CorrectionOut.model_validate(c) for c in service.working.log(analysis_id)]
+    out: list[CorrectionOut] = []
+    for entry in service.working.log(analysis_id):
+        item = CorrectionOut.model_validate(entry)
+        payload = json.loads(entry.closed_json or "{}")
+        item.detectors_closed = [
+            f"{c.get('category')} → {c.get('status')}" for c in payload.get("closed", []) + payload.get("reevaluated", [])
+        ]
+        item.new_detections = list(payload.get("new", []))
+        out.append(item)
+    return out
+
+
+@router.get("/{analysis_id}/score", response_model=ScoreOut)
+def current_score(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> ScoreOut:
+    """Score initial et score actuel (copie de travail corrigée + décisions humaines)."""
+    analysis = _analysis_or_404(service, analysis_id)
+    initial = (
+        ScoreBreakdown.model_validate_json(analysis.score_detail_json) if analysis.score_detail_json else None
+    )
+    return ScoreOut(initial=initial, current=service.cases.current_score(analysis))
 
 
 @router.get("/{analysis_id}/working-copy/download")

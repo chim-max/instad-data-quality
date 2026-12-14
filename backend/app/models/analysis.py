@@ -84,10 +84,23 @@ class Decision(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     analysis_id: Mapped[str] = mapped_column(String(36), ForeignKey("analyses.id"), index=True)
     anomaly_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("anomalies.id"), nullable=True)
-    decision: Mapped[str] = mapped_column(String(32), nullable=False)  # approve|reject|ignore|pending
+    decision: Mapped[str] = mapped_column(String(32), nullable=False)  # approve|reject|ignore|pending|delete
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     decided_by: Mapped[str] = mapped_column(String(128), default="agent_humain")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # --- Décisions par « cas » (cellule ligne + colonne) ---
+    # Statut obtenu : pending | to_reevaluate | ignored | rejected | resolved_by_correction
+    # | value_confirmed | resolved_row_deleted (vide pour les anciennes décisions).
+    status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Valeur (forme canonique) sur laquelle porte la décision : si la copie de travail
+    # change, la décision devient obsolète. Pour une anomalie de ligne : empreinte de la ligne.
+    value_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    case_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Toutes les décisions produites par une même action partagent action_id (annulation groupée).
+    action_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # Catégorie de l'anomalie sur laquelle l'utilisateur a agi (« Résolu via : … »).
+    via_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     analysis: Mapped[Analysis] = relationship("Analysis", back_populates="decisions")
     anomaly: Mapped[Anomaly | None] = relationship("Anomaly", back_populates="decisions")
@@ -118,5 +131,9 @@ class Correction(Base):
     decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     justification: Mapped[str | None] = mapped_column(Text, nullable=True)
     rows_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # lignes supprimées
+    case_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    action_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # {"closed": [{anomaly_id, category, status}], "new": [...], "reevaluated": [...]}
+    closed_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

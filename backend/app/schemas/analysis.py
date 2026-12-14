@@ -8,6 +8,28 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+AnomalyStatus = Literal[
+    "pending",
+    "to_reevaluate",
+    "ignored",
+    "rejected",
+    "approved",
+    "resolved_by_correction",
+    "value_confirmed",
+    "resolved_row_deleted",
+    "obsolete",
+]
+
+
+class CaseDetector(BaseModel):
+    """Autre détecteur signalant la même cellule (ou la même ligne)."""
+
+    anomaly_id: str
+    category: str
+    severity: str
+    status: str
+
+
 class AnomalyOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -22,8 +44,18 @@ class AnomalyOut(BaseModel):
     proposed_action: Literal["correct", "ignore", "verify"] = "verify"
     method: str | None = None
     extra: dict[str, Any] | None = None
-    # Statut de validation humaine (dernière décision enregistrée)
-    status: Literal["pending", "approved", "rejected", "ignored"] = "pending"
+    # Statut de validation humaine (dernière décision active, non obsolète)
+    status: AnomalyStatus = "pending"
+    # Cas = cellule « ligne:colonne » (« ligne:* » pour une anomalie de ligne)
+    case_id: str | None = None
+    # Autres détecteurs sur la même cellule (ou, pour une anomalie de ligne, sur la ligne)
+    case_detectors: list[CaseDetector] = Field(default_factory=list)
+    # Anomalies de ligne (Isolation Forest, doublon) liées à toutes les cellules de la ligne
+    row_detectors: list[CaseDetector] = Field(default_factory=list)
+    # Catégorie via laquelle le cas a été décidé, si différente (« Résolu via : Incohérence »)
+    resolved_via: str | None = None
+    # Une décision existait mais la valeur de la cellule a changé depuis : de nouveau à traiter
+    stale_decision: bool = False
 
 
 class ScoreBreakdown(BaseModel):
@@ -154,6 +186,18 @@ class CorrectionOut(BaseModel):
     justification: str | None = None
     active: bool
     created_at: datetime
+    case_id: str | None = None
+    action_id: str | None = None
+    # Journal d'audit : détecteurs fermés, nouvelles détections, réévaluations
+    detectors_closed: list[str] = Field(default_factory=list)
+    new_detections: list[str] = Field(default_factory=list)
+
+
+class ScoreOut(BaseModel):
+    """Score initial (à l'import) et score actuel (copie de travail + décisions)."""
+
+    initial: ScoreBreakdown | None = None
+    current: ScoreBreakdown | None = None
 
 
 class AnalysisCreateResponse(BaseModel):
@@ -167,9 +211,11 @@ class DecisionCreate(BaseModel):
     comment: str | None = None
     corrected_value: str | None = None
     decided_by: str = "agent_humain"
-    # Si True (ou si l'anomalie est déjà un résumé colonne), même décision
-    # pour toutes les anomalies de la même colonne + catégorie.
+    # Si True, même décision pour toutes les anomalies de ligne de la même colonne + catégorie.
     apply_to_column: bool = False
+    # Rejeter : autres anomalies de la même cellule auxquelles appliquer aussi le rejet.
+    # None = règle par défaut (les « à vérifier » oui, les erreurs certaines non).
+    also_apply: list[str] | None = None
 
 
 class DecisionBatch(BaseModel):
@@ -189,6 +235,11 @@ class DecisionOut(BaseModel):
     decided_by: str
     created_at: datetime
     cascaded_count: int = 0
+    status: str | None = None
+    case_id: str | None = None
+    action_id: str | None = None
+    via_category: str | None = None
+    active: bool = True
 
 
 class HealthResponse(BaseModel):

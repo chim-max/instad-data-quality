@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pandas as pd
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.security import get_extension
-from app.models.analysis import Analysis, Anomaly, Decision
+from app.models.analysis import Analysis, Anomaly, Correction, Decision
+from app.services.case_service import CaseService
 from app.services.file_service import FileService
-from app.services.working_copy_service import WorkingCopyService, latest_statuses
+from app.services.working_copy_service import WorkingCopyService
 
 
 class CorrectionService:
@@ -21,6 +20,7 @@ class CorrectionService:
         self.db = db
         self.files = FileService(settings)
         self.working = WorkingCopyService(settings, db)
+        self.cases = CaseService(settings, db)
 
     def record_decision(
         self,
@@ -31,14 +31,17 @@ class CorrectionService:
         corrected_value: str | None = None,
         decided_by: str = "agent_humain",
         apply_to_column: bool = False,
+        also_apply: list[str] | None = None,
         commit: bool = True,
-    ) -> tuple[Decision, int]:
-        """Record a human decision.
+        batch=None,
+    ) -> tuple[Decision | None, int]:
+        """Enregistre une décision humaine.
 
-        Returns (primary_decision, cascaded_count).
-        When apply_to_column is True, or the anomaly is already column-level
-        (no row_index), the same decision is applied to all related anomalies
-        of the same analysis + category + column that are not yet decided.
+        - Anomalie d'une ligne : décision par CAS (cellule), voir CaseService.
+        - Anomalie résumé de colonne (sans ligne) : comportement historique ; avec
+          apply_to_column, la même décision est appliquée aux anomalies de ligne de la
+          même colonne + catégorie encore ouvertes.
+        Renvoie (décision principale, nombre d'anomalies fermées en plus).
         """
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
         if not analysis:
@@ -53,94 +56,139 @@ class CorrectionService:
         if decision not in {"approve", "ignore", "reject"}:
             raise HTTPException(status_code=400, detail="Décision invalide.")
         # Rejeter = déclarer un faux positif : la justification est obligatoire.
-        # Approuver et Ignorer fonctionnent sans justification.
         if decision == "reject" and not (comment or "").strip():
             raise HTTPException(
                 status_code=400,
                 detail="Une justification est obligatoire pour rejeter une anomalie (faux positif).",
             )
 
-        note = comment or ""
-        if corrected_value is not None and corrected_value != "":
-            note = f"{note}\ncorrected_value={corrected_value}".strip()
-
-        cascade = bool(apply_to_column) or (
-            anomaly.column_name is not None and anomaly.row_index is None
+        own_batch = batch is None
+        batch = batch or self.cases.new_batch()
+        closed = 0
+        try:
+            if anomaly.row_index is not None:
+                closed += self.cases.decide(
+                    analysis,
+                    anomaly,
+                    decision,
+                    corrected_value=corrected_value,
+                    justification=comment,
+                    also_apply=also_apply,
+                    decided_by=decided_by,
+                    batch=batch,
+                )
+            else:
+                closed += self._decide_column_summary(analysis, anomaly, decision, comment, corrected_value, decided_by)
+            if apply_to_column and anomaly.column_name:
+                states = self.cases.states(analysis)
+                for sibling in self._column_siblings(anomaly):
+                    if states.get(sibling.id) is None or states[sibling.id].status not in {"pending", "to_reevaluate"}:
+                        continue
+                    closed += self.cases.decide(
+                        analysis,
+                        sibling,
+                        decision,
+                        corrected_value=corrected_value,
+                        justification=comment,
+                        decided_by=decided_by,
+                        batch=batch,
+                    )
+            if own_batch:
+                self.cases.finish(analysis, batch)
+                if commit:
+                    self.db.commit()
+        except Exception:
+            if own_batch:
+                self.db.rollback()
+                self.cases.forget_cache(analysis_id)
+            raise
+        primary = (
+            self.db.query(Decision)
+            .filter(Decision.anomaly_id == anomaly.id, Decision.active.is_(True))
+            .order_by(Decision.created_at.desc())
+            .first()
         )
+        return primary, max(0, closed - 1)
 
-        targets = self._targets_for_decision(anomaly, cascade=cascade)
-        primary: Decision | None = None
-        for target in targets:
-            row = Decision(
-                analysis_id=analysis_id,
-                anomaly_id=target.id,
+    def _decide_column_summary(
+        self,
+        analysis: Analysis,
+        anomaly: Anomaly,
+        decision: str,
+        comment: str | None,
+        corrected_value: str | None,
+        decided_by: str,
+    ) -> int:
+        """Anomalie résumé de colonne : décision simple (+ remplissage des manquants si valeur)."""
+        note = comment or ""
+        if corrected_value:
+            note = f"{note}\ncorrected_value={corrected_value}".strip()
+        self.db.add(
+            Decision(
+                analysis_id=analysis.id,
+                anomaly_id=anomaly.id,
                 decision=decision,
+                status={"approve": "approved", "reject": "rejected", "ignore": "ignored"}[decision],
                 comment=note or None,
                 decided_by=decided_by,
+                via_category=anomaly.category,
             )
-            self.db.add(row)
-            # Journal de la copie de travail (+ modification si valeur corrigée approuvée)
-            self.working.log_decision(analysis, target, decision, corrected_value, comment)
-            if primary is None:
-                primary = row
+        )
+        has_value = corrected_value is not None and corrected_value.strip() != ""
+        self.db.add(
+            Correction(
+                analysis_id=analysis.id,
+                anomaly_id=anomaly.id,
+                kind="fill_column" if decision == "approve" and has_value and anomaly.column_name else "decision",
+                column_name=anomaly.column_name,
+                old_value=anomaly.current_value,
+                new_value=corrected_value.strip() if has_value else None,
+                decision=decision,
+                justification=comment or None,
+            )
+        )
+        return 1
 
-        assert primary is not None
-        if commit:
-            self.db.commit()
-            self.db.refresh(primary)
-        return primary, max(0, len(targets) - 1)
-
-    def record_decisions(self, analysis_id: str, items: list[dict]) -> int:
-        """Plusieurs décisions en une seule transaction (sélection de lignes dans le tableau).
-
-        Tout ou rien : si une décision est refusée (ex. rejet sans justification), aucune
-        n'est enregistrée.
-        """
-        total = 0
-        try:
-            for item in items:
-                _, cascaded = self.record_decision(analysis_id=analysis_id, commit=False, **item)
-                total += 1 + cascaded
-        except Exception:
-            self.db.rollback()
-            raise
-        self.db.commit()
-        return total
-
-    def _targets_for_decision(self, anomaly: Anomaly, *, cascade: bool) -> list[Anomaly]:
-        if not cascade or not anomaly.column_name:
-            return [anomaly]
-
-        # Déjà traitées = dernière décision différente de « pending » (une annulation remet en attente)
-        already = {
-            anomaly_id
-            for anomaly_id, state in latest_statuses(self.db, anomaly.analysis_id).items()
-            if state != "pending"
-        }
-
-        siblings = (
+    def _column_siblings(self, anomaly: Anomaly) -> list[Anomaly]:
+        return (
             self.db.query(Anomaly)
             .filter(
                 Anomaly.analysis_id == anomaly.analysis_id,
                 Anomaly.column_name == anomaly.column_name,
                 Anomaly.category == anomaly.category,
+                Anomaly.id != anomaly.id,
+                Anomaly.row_index.isnot(None),
             )
             .all()
         )
 
-        targets: list[Anomaly] = [anomaly]
-        for sibling in siblings:
-            if sibling.id == anomaly.id:
-                continue
-            if sibling.id in already:
-                continue
-            targets.append(sibling)
-        return targets
+    def record_decisions(self, analysis_id: str, items: list[dict]) -> int:
+        """Plusieurs décisions en une seule transaction (sélection de lignes dans le tableau).
 
-    def undo_decision(self, analysis_id: str, anomaly_id: str, decided_by: str = "agent_humain") -> None:
-        """« Annuler la décision » : l'anomalie repasse en attente, ses corrections sont retirées.
+        Tout ou rien : si une décision est refusée (ex. rejet sans justification), aucune
+        n'est enregistrée. La re-détection est faite une seule fois pour tout le lot.
+        """
+        analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if not analysis:
+            raise HTTPException(status_code=404, detail="Analyse introuvable.")
+        batch = self.cases.new_batch()
+        total = 0
+        try:
+            for item in items:
+                _, cascaded = self.record_decision(analysis_id=analysis_id, batch=batch, **item)
+                total += 1 + cascaded
+            self.cases.finish(analysis, batch)
+        except Exception:
+            self.db.rollback()
+            self.cases.forget_cache(analysis_id)
+            raise
+        self.db.commit()
+        return total
 
-        L'historique est conservé : on ajoute une décision « pending » au lieu d'effacer.
+    def undo_decision(self, analysis_id: str, anomaly_id: str, decided_by: str = "agent_humain") -> int:
+        """« Annuler la décision » : annule toute l'action (cas, correction, re-détection).
+
+        L'historique est conservé : les décisions sont désactivées, pas effacées.
         """
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
         if not analysis:
@@ -152,19 +200,9 @@ class CorrectionService:
         )
         if not anomaly:
             raise HTTPException(status_code=404, detail="Anomalie introuvable.")
-        if latest_statuses(self.db, analysis_id).get(anomaly_id, "pending") == "pending":
-            raise HTTPException(status_code=400, detail="Aucune décision à annuler pour cette anomalie.")
-        self.db.add(
-            Decision(
-                analysis_id=analysis_id,
-                anomaly_id=anomaly_id,
-                decision="pending",
-                comment="Décision annulée",
-                decided_by=decided_by,
-            )
-        )
-        self.working.undo_anomaly(analysis, anomaly)
+        reopened = self.cases.undo(analysis, anomaly, decided_by=decided_by)
         self.db.commit()
+        return reopened
 
     def list_decisions(self, analysis_id: str) -> list[Decision] | None:
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
@@ -178,113 +216,22 @@ class CorrectionService:
         )
 
     def apply_approved(self, analysis_id: str) -> Path:
-        """Write a corrected COPY under exports/. Original remains untouched."""
+        """Copie corrigée sous exports/ = copie de travail avec toutes les corrections validées.
+
+        Même contenu que « Télécharger le fichier corrigé ». L'original reste intact (SHA-256
+        vérifié avant et après l'écriture).
+        """
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
         if not analysis or not analysis.working_path:
             raise HTTPException(status_code=404, detail="Analyse introuvable.")
-
-        decisions = (
-            self.db.query(Decision)
-            .filter(Decision.analysis_id == analysis_id, Decision.decision == "approve")
-            .all()
+        has_decision = (
+            self.db.query(Decision.id)
+            .filter(Decision.analysis_id == analysis_id, Decision.active.is_(True))
+            .first()
         )
-        # Ignore les approbations annulées ensuite (dernière décision ≠ approve)
-        statuses = latest_statuses(self.db, analysis_id)
-        latest_approve: dict[str, Decision] = {}
-        for d in sorted(decisions, key=lambda d: d.created_at):
-            if d.anomaly_id and statuses.get(d.anomaly_id) == "approved":
-                latest_approve[d.anomaly_id] = d
-        decisions = list(latest_approve.values())
-        if not decisions:
+        if not has_decision:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Aucune décision « approve » à appliquer.",
+                detail="Aucune décision à appliquer.",
             )
-
-        df = self.files.load_dataframe(Path(analysis.working_path)).copy()
-        applied = 0
-        # Prefer column-level approvals first (fill all nulls once)
-        column_filled: set[str] = set()
-
-        ordered = sorted(
-            decisions,
-            key=lambda d: 0 if self._is_column_level(d.anomaly_id) else 1,
-        )
-
-        for decision in ordered:
-            if not decision.anomaly_id:
-                continue
-            anomaly = self.db.query(Anomaly).filter(Anomaly.id == decision.anomaly_id).first()
-            if not anomaly or not anomaly.column_name:
-                continue
-            if anomaly.column_name not in df.columns:
-                continue
-
-            corrected = self._extract_corrected_value(decision.comment)
-
-            if anomaly.row_index is None:
-                # Whole-column: fill every currently missing cell
-                mask = df[anomaly.column_name].isna()
-                if corrected is None:
-                    # Documented approve without replacement value — nothing to write
-                    column_filled.add(anomaly.column_name)
-                    applied += 1
-                    continue
-                n = int(mask.sum())
-                if n:
-                    df.loc[mask, anomaly.column_name] = corrected
-                    applied += n
-                column_filled.add(anomaly.column_name)
-                continue
-
-            if anomaly.column_name in column_filled:
-                continue
-            if anomaly.row_index is None:
-                continue
-            if corrected is None:
-                df.at[anomaly.row_index, anomaly.column_name] = pd.NA
-            else:
-                df.at[anomaly.row_index, anomaly.column_name] = corrected
-            applied += 1
-
-        if applied == 0:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "Aucune correction applicable (il faut des anomalies ligne+colonne "
-                    "ou colonne entière approuvées, avec corrected_value optionnel)."
-                ),
-            )
-
-        self.settings.exports_dir.mkdir(parents=True, exist_ok=True)
-        ext = get_extension(analysis.original_filename) or ".csv"
-        if ext == ".sav":
-            ext = ".csv"  # never overwrite/export binary SPSS as corrected silently
-        out = self.settings.exports_dir / f"{analysis_id}__corrected{ext}"
-        if ext == ".xlsx":
-            df.to_excel(out, index=False, engine="openpyxl")
-        else:
-            df.to_csv(out, index=False, encoding="utf-8-sig")
-
-        # Integrity check: original must still match stored hash
-        if not self.files.assert_original_intact(Path(analysis.original_path), analysis.sha256):
-            raise HTTPException(
-                status_code=409,
-                detail="Refus : l'original ne correspond plus à l'empreinte SHA-256.",
-            )
-        return out
-
-    def _is_column_level(self, anomaly_id: str | None) -> bool:
-        if not anomaly_id:
-            return False
-        anomaly = self.db.query(Anomaly).filter(Anomaly.id == anomaly_id).first()
-        return bool(anomaly and anomaly.column_name and anomaly.row_index is None)
-
-    @staticmethod
-    def _extract_corrected_value(comment: str | None) -> str | None:
-        if not comment:
-            return None
-        for line in comment.splitlines():
-            if line.startswith("corrected_value="):
-                return line.split("=", 1)[1]
-        return None
+        return self.working.export(analysis)

@@ -32,12 +32,22 @@ import {
   AnalysisDetail,
   Anomaly,
   AnomalyStatus,
+  ScoreBreakdown,
   checkIntegrity,
   createDecision,
   getAnalysis,
   getAnomalies,
+  getScore,
   undoDecision,
 } from "@/lib/api";
+import {
+  STATUS_LABEL,
+  STATUS_TONE,
+  caseHasOpenError,
+  isOpen,
+  isResolved as isResolvedStatus,
+  openCaseSiblings,
+} from "@/lib/caseStatus";
 import { actionLabel, explainAnomaly } from "@/lib/anomalyExplain";
 
 const SECTIONS = [
@@ -51,12 +61,7 @@ const SECTIONS = [
 
 type SeverityFilter = "all" | "error" | "to_verify";
 
-/** Badge de statut d'une anomalie après validation humaine. */
-const STATUS_BADGE: Record<Exclude<AnomalyStatus, "pending">, { label: string; tone: "success" | "neutral" | "warning" }> = {
-  approved: { label: "Approuvé", tone: "success" },
-  rejected: { label: "Rejeté", tone: "neutral" },
-  ignored: { label: "Ignoré", tone: "warning" },
-};
+const severityText = (s: string) => (s === "error" ? "erreur certaine" : "à vérifier");
 
 function statusNote(status?: string): string | undefined {
   if (!status) return undefined;
@@ -88,6 +93,8 @@ export default function AnalysisDetailPage() {
   const [showResolved, setShowResolved] = useState(false);
   /** Incrémenté après chaque décision / correction : la section E relit les lignes corrigées. */
   const [dataVersion, setDataVersion] = useState(0);
+  /** Score recalculé sur la copie de travail (après décisions / corrections). */
+  const [currentScore, setCurrentScore] = useState<ScoreBreakdown | null>(null);
 
   // Affichage uniquement : filtres locaux, détails repliés, section active.
   const [severity, setSeverity] = useState<SeverityFilter>("all");
@@ -106,17 +113,31 @@ export default function AnalysisDetailPage() {
     getAnomalies(id)
       .then(setAllAnomalies)
       .catch(() => undefined);
+    getScore(id)
+      .then((s) => setCurrentScore(s.current))
+      .catch(() => undefined);
   }, [id]);
 
-  /** Recharge les statuts (et donc compteurs, badges, couleurs) après un changement. */
+  /**
+   * Recharge statuts, cas et nouvelles détections (compteurs, badges, couleurs, liste F)
+   * puis le score courant, après chaque décision.
+   */
   async function refreshStatuses() {
     if (!id) return;
     try {
-      setAllAnomalies(await getAnomalies(id));
+      const [all, filtered] = await Promise.all([
+        getAnomalies(id),
+        category ? getAnomalies(id, { category }) : Promise.resolve(null),
+      ]);
+      setAllAnomalies(all);
+      setAnomalies(filtered ?? all);
     } catch {
       /* les statuts seront rechargés au prochain changement */
     }
     setDataVersion((v) => v + 1);
+    getScore(id)
+      .then((s) => setCurrentScore(s.current))
+      .catch(() => undefined);
   }
 
   useEffect(
@@ -175,7 +196,7 @@ export default function AnalysisDetailPage() {
   // Compteurs de la section D : anomalies restant à traiter.
   const counters = useMemo(() => {
     const list = allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? []);
-    const pending = list.filter((a) => (a.status ?? "pending") === "pending");
+    const pending = list.filter((a) => isOpen(a.status ?? "pending"));
     return {
       pending: pending.length,
       pendingErrors: pending.filter((a) => a.severity === "error").length,
@@ -198,8 +219,20 @@ export default function AnalysisDetailPage() {
     );
   }
 
-  async function submitDecision(decision: "approve" | "ignore" | "reject", rejectText?: string) {
+  async function submitDecision(decision: "approve" | "ignore" | "reject", rejectText?: string, alsoApply?: string[]) {
     if (!id || !validateId) return;
+    const current = anomalies.find((a) => a.id === validateId);
+    // Confirmer telle quelle une valeur qui viole une règle certaine : justification obligatoire.
+    if (
+      decision === "approve" &&
+      !correctedValue.trim() &&
+      !justification.trim() &&
+      current?.row_index != null &&
+      caseHasOpenError(current)
+    ) {
+      setPanelError("Justification obligatoire : cette cellule viole une règle certaine. Saisissez une valeur corrigée ou justifiez la valeur.");
+      return;
+    }
     // Rejeter = faux positif : justification obligatoire, saisie dans une fenêtre dédiée.
     if (decision === "reject" && rejectText === undefined) {
       setPanelError(null);
@@ -218,6 +251,7 @@ export default function AnalysisDetailPage() {
         corrected_value: decision === "approve" ? correctedValue || undefined : undefined,
         decided_by: "agent_humain",
         apply_to_column: applyToColumn,
+        also_apply: decision === "reject" ? alsoApply : undefined,
       });
       setRejectOpen(false);
       await refreshStatuses();
@@ -225,7 +259,14 @@ export default function AnalysisDetailPage() {
         (result.cascaded_count ?? 0) > 0
           ? ` (+ ${result.cascaded_count} sur la même colonne)`
           : "";
-      const label = decision === "approve" ? "Approuvé" : decision === "reject" ? "Rejeté" : "Ignoré";
+      const label =
+        decision === "approve"
+          ? correctedValue.trim()
+            ? "Corrigé"
+            : "Valeur confirmée"
+          : decision === "reject"
+            ? "Rejeté"
+            : "Ignoré";
       const hidden = decision !== "ignore" && !showResolved ? " L’anomalie est masquée (voir « Afficher les anomalies traitées »)." : "";
       showToast(`Décision « ${label} » enregistrée${extra}.${hidden}`);
       setValidateId(null);
@@ -287,20 +328,14 @@ export default function AnalysisDetailPage() {
     return Object.values(analysis.profile.missing_by_column).filter((n) => n > 0).length;
   }, [analysis]);
 
-  // Anomalies traitées (approuvées / rejetées) : masquées sauf si l'utilisateur les demande.
-  const isResolved = (a: Anomaly) => {
-    const s = statusById.get(a.id) ?? a.status ?? "pending";
-    return s === "approved" || s === "rejected";
-  };
+  // Anomalies traitées (corrigées, confirmées, rejetées, supprimées) : masquées sauf sur demande.
+  const isResolved = (a: Anomaly) => isResolvedStatus(statusById.get(a.id) ?? a.status ?? "pending");
   const hiddenResolved = showResolved ? 0 : anomalies.filter(isResolved).length;
 
   const visibleAnomalies = useMemo(() => {
     const term = search.trim().toLowerCase();
     return anomalies.filter((a) => {
-      if (!showResolved) {
-        const s = statusById.get(a.id) ?? a.status ?? "pending";
-        if (s === "approved" || s === "rejected") return false;
-      }
+      if (!showResolved && isResolvedStatus(statusById.get(a.id) ?? a.status ?? "pending")) return false;
       if (severity !== "all" && a.severity !== severity) return false;
       if (!term) return true;
       const haystack = [
@@ -360,7 +395,10 @@ export default function AnalysisDetailPage() {
     );
   }
 
-  const score = analysis.score;
+  // Score courant (copie de travail après décisions) ; repli sur le score initial.
+  const initialScore = analysis.score;
+  const score = currentScore ?? initialScore;
+  const scoreChanged = Boolean(currentScore && initialScore && currentScore.total !== initialScore.total);
   const chipBase = "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-label-sm transition-colors";
   const chipOn = "bg-primary text-on-primary";
   const chipOff = "border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container";
@@ -483,7 +521,7 @@ export default function AnalysisDetailPage() {
           {/* C. Score */}
           <SectionCard
             id="section-c"
-            title="C. Score initial de qualité"
+            title={scoreChanged ? "C. Score de qualité (après décisions)" : "C. Score de qualité"}
             action={
               score ? (
                 <Badge tone={scoreTone(score.total)}>
@@ -497,6 +535,11 @@ export default function AnalysisDetailPage() {
                 <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-12">
                   <div className="flex flex-col items-center justify-center gap-2 md:col-span-5">
                     <ScoreGauge score={score.total} />
+                    {scoreChanged && initialScore ? (
+                      <p className="text-body-sm tabular-nums text-on-surface-variant">
+                        Score initial : {Math.round(initialScore.total * 10) / 10} / 100
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex flex-col gap-4 md:col-span-7">
                     <DimensionBar label="Complétude" value={score.completeness} max={score.weights.completeness} />
@@ -669,7 +712,9 @@ export default function AnalysisDetailPage() {
               {visibleAnomalies.map((anomaly) => {
                 const brief = explainAnomaly(anomaly);
                 const status = statusOf(anomaly);
-                const alreadyDecided = status !== "pending";
+                const alreadyDecided = !isOpen(status);
+                const others = [...(anomaly.case_detectors ?? []), ...(anomaly.row_detectors ?? [])];
+                const needsJustification = anomaly.row_index != null && !alreadyDecided && caseHasOpenError(anomaly);
                 const panelOpen = validateId === anomaly.id;
                 const detailsOpen = !collapsed.has(anomaly.id);
                 const meta = [
@@ -694,9 +739,7 @@ export default function AnalysisDetailPage() {
                         <Badge tone="info">{categoryLabel(anomaly.category)}</Badge>
                         <SeverityBadge severity={anomaly.severity} />
                         <Badge tone="neutral">{actionLabel(anomaly.proposed_action)}</Badge>
-                        {status !== "pending" ? (
-                          <Badge tone={STATUS_BADGE[status].tone}>{STATUS_BADGE[status].label}</Badge>
-                        ) : null}
+                        {status !== "pending" ? <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge> : null}
                         {anomaly.row_index == null && anomaly.column_name ? (
                           <Badge tone="warning">colonne entière</Badge>
                         ) : null}
@@ -713,6 +756,41 @@ export default function AnalysisDetailPage() {
                     </header>
 
                     <p className="text-body text-pretty text-on-surface">{anomaly.explanation}</p>
+
+                    {others.length > 0 || anomaly.resolved_via || anomaly.stale_decision ? (
+                      <div className="flex flex-wrap items-center gap-2 text-body-sm text-on-surface-variant">
+                        {others.length > 0 ? (
+                          <>
+                            <span>Aussi signalé :</span>
+                            {others.map((d) => (
+                              <span
+                                key={d.anomaly_id}
+                                title={`${severityText(d.severity)} — ${STATUS_LABEL[d.status]}`}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-label-sm ${
+                                  isOpen(d.status)
+                                    ? "border-outline-variant bg-surface-low text-on-surface"
+                                    : "border-outline-variant/60 bg-surface-lowest text-on-surface-variant line-through"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${d.severity === "error" ? "bg-danger" : "bg-warning"}`}
+                                  aria-hidden="true"
+                                />
+                                {categoryLabel(d.category)}
+                              </span>
+                            ))}
+                          </>
+                        ) : null}
+                        {anomaly.resolved_via && !isOpen(status) ? (
+                          <span className="italic">Résolu via : {anomaly.resolved_via}</span>
+                        ) : null}
+                        {anomaly.stale_decision ? (
+                          <span className="italic text-on-warning-container">
+                            La valeur a changé depuis la dernière décision : de nouveau à traiter.
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {detailsOpen ? (
                       <dl className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -759,8 +837,21 @@ export default function AnalysisDetailPage() {
 
                     {panelOpen && !alreadyDecided ? (
                       <div className="flex flex-col gap-4 rounded-tile border border-outline-variant bg-surface-low p-4">
+                        {needsJustification ? (
+                          <p role="note" className="flex items-start gap-2 rounded-tile border border-warning/40 bg-warning-container px-3 py-2 text-body-sm text-on-warning-container">
+                            <span aria-hidden="true">⚠</span>
+                            <span>
+                              Attention : cette cellule viole une règle certaine. Pour l’approuver sans la corriger,
+                              une justification est obligatoire.
+                            </span>
+                          </p>
+                        ) : null}
                         <div>
-                          <label className={fieldLabel}>Commentaire (facultatif — repris si vous rejetez)</label>
+                          <label className={fieldLabel}>
+                            {needsJustification
+                              ? "Justification (obligatoire si vous confirmez la valeur sans la corriger)"
+                              : "Commentaire (facultatif — repris si vous rejetez)"}
+                          </label>
                           <textarea
                             value={justification}
                             onChange={(e) => {
@@ -874,7 +965,14 @@ export default function AnalysisDetailPage() {
             setRejectOpen(false);
             setPanelError(null);
           }}
-          onConfirm={(text) => submitDecision("reject", text)}
+          checklist={openCaseSiblings(anomalies.find((a) => a.id === validateId) ?? ({} as Anomaly)).map((d) => ({
+            id: d.anomaly_id,
+            label: `${categoryLabel(d.category)} (${severityText(d.severity)})`,
+            // Coché par défaut pour « à vérifier », décoché pour une erreur certaine.
+            checked: d.severity !== "error",
+          }))}
+          checklistTitle="Cette cellule est aussi signalée par les détecteurs ci-dessous. Appliquer aussi à celles-ci ?"
+          onConfirm={(text, ids) => submitDecision("reject", text, ids)}
         />
       ) : null}
 
