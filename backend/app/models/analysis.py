@@ -40,6 +40,9 @@ class Analysis(Base):
     profile_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     dictionary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     preview_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Instantané de la PREMIÈRE analyse (score, dimensions, totaux par type) pour la
+    # « Comparaison avant / après ». Jamais modifié ensuite (sauf reconstruction approximative).
+    initial_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Colonne identifiant détectée automatiquement et la raison (« nom » ou « unicité »).
     id_column: Mapped[str | None] = mapped_column(String(255), nullable=True)
     id_column_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

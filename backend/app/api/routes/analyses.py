@@ -29,6 +29,7 @@ from app.schemas.analysis import (
     SpssDictionary,
 )
 from app.services.analysis_service import AnalysisService
+from app.services.comparison_service import ComparisonService
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
 
@@ -287,6 +288,22 @@ def changes_summary(
     """« Résumé des modifications » : Avant → Après (lignes supprimées, cellules corrigées,
     anomalies traitées par catégorie)."""
     return service.cases.changes_summary(_analysis_or_404(service, analysis_id))
+
+
+@router.get("/{analysis_id}/comparison")
+def comparison(
+    analysis_id: str,
+    cells_offset: int = Query(default=0, ge=0),
+    cells_limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """« Comparaison avant / après » : première analyse (instantané) face à l'état actuel
+    (copie de travail corrigée + décisions). Vue en direct, calculée depuis les données stockées."""
+    analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Analyse introuvable.")
+    return ComparisonService(settings, db).compare(analysis, cells_offset=cells_offset, cells_limit=cells_limit)
 
 
 @router.post("/{analysis_id}/corrections/reset")

@@ -30,6 +30,7 @@ from app.schemas.analysis import (
 )
 from app.services.anomaly_service import AnomalyService, detect_id_column
 from app.services.coherence_service import CoherenceService
+from app.services.comparison_service import ComparisonService
 from app.services.correction_service import CorrectionService
 from app.services.file_service import FileService
 from app.services.format_service import FormatService
@@ -181,6 +182,8 @@ class AnalysisService:
         self.db.add_all(anomaly_rows)
         self.db.commit()
         self.db.refresh(analysis)
+        # Instantané « AVANT » pour la comparaison avant / après (sans risque pour l'analyse).
+        ComparisonService(self.settings, self.db).record_snapshot(analysis)
 
         return self._to_detail(analysis, profile, score, preview, columns, anomaly_rows)
 
