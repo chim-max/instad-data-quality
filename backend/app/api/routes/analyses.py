@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import limiter, upload_limit
+from app.core.security import content_disposition
 from app.database.session import get_db
 from app.models.analysis import Analysis
 from app.schemas.analysis import (
@@ -304,6 +306,78 @@ def comparison(
     if not analysis:
         raise HTTPException(status_code=404, detail="Analyse introuvable.")
     return ComparisonService(settings, db).compare(analysis, cells_offset=cells_offset, cells_limit=cells_limit)
+
+
+def _no_store(headers: dict[str, str]) -> dict[str, str]:
+    # Téléchargement uniquement (attachment) ; nosniff est ajouté à toute réponse par le middleware.
+    return {**headers, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+
+
+@router.get("/{analysis_id}/original")
+def download_original(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> FileResponse:
+    """« Télécharger le fichier original » : octets identiques au fichier déposé.
+    L'empreinte SHA-256 est revérifiée juste avant l'envoi : 409 si le fichier a été altéré."""
+    analysis = _analysis_or_404(service, analysis_id)
+    path = Path(analysis.original_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Fichier original introuvable sur le serveur.")
+    if not service.files.assert_original_intact(path, analysis.sha256):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "original_altered",
+                "message": "Téléchargement refusé : l'empreinte SHA-256 du fichier original ne correspond plus.",
+            },
+        )
+    return FileResponse(
+        path=path,
+        media_type="application/octet-stream",
+        headers=_no_store({"Content-Disposition": content_disposition(analysis.original_filename)}),
+    )
+
+
+@router.get("/{analysis_id}/corrected")
+def download_corrected_copy(
+    analysis_id: str,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> FileResponse:
+    """« Télécharger le fichier corrigé » : copie de travail avec toutes les corrections
+    (formules neutralisées, original vérifié avant et après l'écriture)."""
+    analysis = _analysis_or_404(service, analysis_id)
+    path = service.working.export(analysis)
+    stem = Path(analysis.original_filename).stem or "fichier"
+    media = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if path.suffix.lower() == ".xlsx"
+        else "text/csv; charset=utf-8"
+    )
+    return FileResponse(
+        path=path,
+        media_type=media,
+        headers=_no_store({"Content-Disposition": content_disposition(f"{stem}_corrige{path.suffix.lower()}")}),
+    )
+
+
+@router.get("/{analysis_id}/comparison/report")
+def download_comparison_report(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """« Télécharger le rapport de comparaison » (CSV, sections A à C)."""
+    analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Analyse introuvable.")
+    content = ComparisonService(settings, db).report_csv(analysis)
+    stem = Path(analysis.original_filename).stem or "fichier"
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers=_no_store({"Content-Disposition": content_disposition(f"{stem}_comparaison.csv")}),
+    )
 
 
 @router.post("/{analysis_id}/corrections/reset")

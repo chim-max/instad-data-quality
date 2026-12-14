@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from fastapi import HTTPException, UploadFile, status
 
@@ -82,3 +84,11 @@ async def read_upload(upload: UploadFile, settings: Settings) -> bytes:
     finally:
         await upload.close()
     return b"".join(chunks)
+
+
+def content_disposition(filename: str, fallback: str = "fichier") -> str:
+    """En-tête « attachment » sûr : nom ASCII de repli (sans guillemets, barres ni contrôle)
+    + nom UTF-8 encodé (RFC 6266). Le navigateur télécharge toujours, n'affiche jamais."""
+    name = filename.replace("\\", "/").split("/")[-1].strip() or fallback
+    ascii_name = re.sub(r'[^A-Za-z0-9._ -]+', "_", name.encode("ascii", "ignore").decode()).strip(" ._") or fallback
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"

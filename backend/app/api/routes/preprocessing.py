@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from urllib.parse import quote
-
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import limiter, preprocessing_limit
-from app.core.security import check_upload, read_upload
+from app.core.security import check_upload, content_disposition, read_upload
 from app.schemas.preprocessing import StepResult
 from app.services.preprocessing_service import (
     InvalidFile,
@@ -169,12 +167,6 @@ def download_cleaned(
     return Response(
         content=data,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": _attachment(filename)},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
-
-def _attachment(filename: str) -> str:
-    """En-tête Content-Disposition sûr : repli ASCII + nom UTF-8 encodé (RFC 6266)."""
-    ascii_name = filename.encode("ascii", "ignore").decode() or "fichier_nettoye.csv"
-    ascii_name = ascii_name.replace('"', "").replace("\\", "")
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"

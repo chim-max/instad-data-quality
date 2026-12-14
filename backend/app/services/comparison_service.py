@@ -25,6 +25,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.core.upload_security import neutralize_formulas
 from app.models.analysis import Analysis, Anomaly, Correction
 from app.schemas.analysis import ScoreBreakdown
 from app.services.case_service import (
@@ -51,6 +52,19 @@ OUTLIER_NOTE = (
     "Valeurs atypiques (IQR, Isolation Forest) : non re-détectées après correction ; "
     "« Après » = signalements initiaux moins ceux déjà traités."
 )
+
+
+# Libellés des statuts (identiques à ceux affichés dans l'application).
+STATUS_TEXT = {
+    "resolved_by_correction": "Corrigé",
+    "value_confirmed": "Valeur confirmée",
+    "approved": "Approuvé",
+    "rejected": "Rejeté (faux positif)",
+    "ignored": "Ignoré",
+    "pending": "En attente",
+    "to_reevaluate": "À réévaluer",
+    "resolved_row_deleted": "Ligne supprimée",
+}
 
 
 def _round(value: float | None) -> float | None:
@@ -288,6 +302,75 @@ class ComparisonService:
                 "items": cells[cells_offset : cells_offset + cells_limit],
             },
         }
+
+    # ============================================================ rapport (CSV)
+    def report_csv(self, analysis: Analysis) -> bytes:
+        """Rapport de comparaison, sections A à C, en CSV (UTF-8 avec BOM pour Excel).
+
+        Toutes les cellules passent par neutralize_formulas : une valeur de l'utilisateur
+        commençant par = + - @ ne s'exécute jamais à l'ouverture dans un tableur.
+        """
+        data = self.compare(analysis, cells_offset=0, cells_limit=10**9)
+        before, after = data["summary"]["before"], data["summary"]["after"]
+        rows: list[list[Any]] = [
+            ["Rapport de comparaison avant / après — Data Trust"],
+            ["Fichier", data["original_filename"]],
+            ["SHA-256 de l'original", data["sha256"]],
+            ["Généré le", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")],
+            ["État", "Vue en cours : des cas restent à traiter" if data["live"] else "Tous les cas sont traités"],
+            ["Avant", "Instantané approximatif (analyse antérieure)" if data["snapshot_approximate"] else "Instantané de la première analyse"],
+            ["Note", data["outlier_note"]],
+            [],
+            ["A. Résumé", "Avant", "Après", "Différence"],
+        ]
+        labels = [
+            ("score", "Score de qualité (/100)"),
+            ("rows", "Lignes"),
+            ("columns", "Colonnes"),
+            ("total", "Problèmes détectés"),
+            ("errors", "Erreurs certaines"),
+            ("to_verify", "À vérifier"),
+            ("remaining", "Problèmes restants"),
+        ]
+        for key, label in labels:
+            b, a = before.get(key), after.get(key)
+            diff = round(a - b, 1) if isinstance(a, (int, float)) and isinstance(b, (int, float)) else ""
+            rows.append([label, b, a, diff])
+        for dim in data["score_dimensions"]:
+            b, a = dim["before"], dim["after"]
+            diff = round(a - b, 1) if a is not None and b is not None else ""
+            rows.append([f"Score — {dim['label']}", b, a, diff])
+        rows += [[], ["B. Par type d'anomalie", "Avant", "Après", "Différence"]]
+        rows += [[t["label"], t["before"], t["after"], t["difference"]] for t in data["by_type"]]
+        cases = data["changes"]["cases"]
+        rows += [
+            [],
+            ["C. Ce qui a changé", "Nombre"],
+            ["Cas résolus / corrigés", cases["resolved"]],
+            ["Valeurs modifiées", data["changes"]["cells_corrected"]],
+            ["Cas rejetés", cases["rejected"]],
+            ["Cas ignorés", cases["ignored"]],
+            ["Cas en attente", cases["pending"]],
+            ["Doublons supprimés", data["changes"]["duplicates_removed"]],
+            ["Lignes retirées", data["changes"]["rows_removed"]],
+            [],
+            ["Cellules modifiées", "Ligne", "Colonne", "Ancienne valeur", "Nouvelle valeur", "Statut", "Justification"],
+        ]
+        for item in data["changed_cells"]["items"]:
+            rows.append(
+                [
+                    "",
+                    item["row_index"] + 1,
+                    item["column"],
+                    item["old_value"] if item["old_value"] is not None else "(vide)",
+                    item["new_value"] if item["new_value"] is not None else "(vide)",
+                    STATUS_TEXT.get(item["status"], item["status"]),
+                    item["justification"] or "",
+                ]
+            )
+        width = max(len(r) for r in rows)
+        frame = pd.DataFrame([[*(("" if v is None else str(v)) for v in r), *[""] * (width - len(r))] for r in rows])
+        return neutralize_formulas(frame).to_csv(index=False, header=False).encode("utf-8-sig")
 
     def _dropped_duplicates(self, analysis: Analysis) -> bool:
         return (

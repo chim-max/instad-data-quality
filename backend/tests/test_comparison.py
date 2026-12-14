@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import numpy as np
@@ -154,3 +155,66 @@ def test_snapshot_rebuilt_for_older_analyses(client, cmp_csv, tmp_data_dirs):
 
 def test_comparison_unknown_analysis(client):
     assert client.get("/api/v1/analyses/inconnue/comparison").status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# Téléchargements
+# --------------------------------------------------------------------------- #
+def _assert_attachment(response, expected_name: str) -> None:
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert f'filename="{expected_name}"' in disposition
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_download_original_identical_bytes(client, cmp_csv):
+    analysis_id = _create(client, cmp_csv)
+    response = client.get(f"/api/v1/analyses/{analysis_id}/original")
+    assert response.status_code == 200
+    assert response.content == cmp_csv.read_bytes()  # octets identiques
+    _assert_attachment(response, "comparaison.csv")
+
+
+def test_download_original_refused_if_altered(client, cmp_csv, tmp_data_dirs):
+    analysis_id = _create(client, cmp_csv)
+    stored = next(tmp_data_dirs.originals_dir.iterdir())
+    stored.write_bytes(stored.read_bytes() + b"DJ-9999,Arta,30\n")  # altération sur disque
+    response = client.get(f"/api/v1/analyses/{analysis_id}/original")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "original_altered"
+
+
+def test_download_corrected_and_report(client, cmp_csv):
+    analysis_id = _create(client, cmp_csv)
+    base = f"/api/v1/analyses/{analysis_id}"
+    cells = _cells(client, analysis_id, "region")
+    client.post(f"{base}/decisions", json={
+        "anomaly_id": cells[0]["id"], "decision": "approve", "corrected_value": "=HYPERLINK(\"x\")",
+        "comment": "+Test formule",
+    })
+    client.post(f"{base}/duplicates/remove")
+
+    corrected = client.get(f"{base}/corrected")
+    assert corrected.status_code == 200
+    _assert_attachment(corrected, "comparaison_corrige.csv")
+    frame = pd.read_csv(io.BytesIO(corrected.content), encoding="utf-8-sig", dtype=str)
+    assert len(frame) == 39  # doublon retiré
+    assert frame.loc[cells[0]["row_index"], "region"].startswith("'=")  # formule neutralisée
+
+    report = client.get(f"{base}/comparison/report")
+    assert report.status_code == 200
+    _assert_attachment(report, "comparaison_comparaison.csv")
+    text = report.content.decode("utf-8-sig")
+    for section in ("A. Résumé", "B. Par type d'anomalie", "C. Ce qui a changé", "Cellules modifiées"):
+        assert section in text
+    assert "'=HYPERLINK" in text and "'+Test formule" in text
+    assert "\n=HYPERLINK" not in text and ",=HYPERLINK" not in text
+
+    # L'original n'a jamais bougé.
+    assert client.get(f"{base}/integrity").json()["original_preserved"] is True
+    assert client.get(f"{base}/original").content == cmp_csv.read_bytes()
+
+
+def test_downloads_unknown_analysis(client):
+    for route in ("original", "corrected", "comparison/report"):
+        assert client.get(f"/api/v1/analyses/inconnue/{route}").status_code == 404
