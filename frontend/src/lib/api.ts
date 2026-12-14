@@ -131,16 +131,35 @@ export interface AnalysisCreateResponse {
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
+/**
+ * Message lisible tiré du champ `detail` d'une erreur de l'API :
+ * texte simple, objet `{ code, message }` (refus d'un fichier, limites…) ou liste de
+ * validation FastAPI. Jamais de JSON brut affiché à l'utilisateur.
+ */
+export function errorMessage(detail: unknown, fallback: string): string {
+  if (typeof detail === "string" && detail) return detail;
+  if (detail && typeof detail === "object") {
+    if (Array.isArray(detail)) {
+      const first = detail[0] as { msg?: unknown } | undefined;
+      if (first && typeof first.msg === "string") return first.msg;
+    } else {
+      const message = (detail as { message?: unknown }).message;
+      if (typeof message === "string" && message) return message;
+    }
+  }
+  return fallback;
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    let detail = "Erreur API";
+    const text = await res.text();
+    let detail: unknown = null;
     try {
-      const body = await res.json();
-      detail = body.detail || JSON.stringify(body);
+      detail = (JSON.parse(text) as { detail?: unknown }).detail;
     } catch {
-      detail = await res.text();
+      /* réponse non JSON */
     }
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    throw new Error(errorMessage(detail, `Erreur API (${res.status})`));
   }
   return res.json() as Promise<T>;
 }
@@ -290,7 +309,7 @@ export function createAnalysisWithProgress(
         return;
       }
       const detail = (body as { detail?: unknown } | null)?.detail;
-      reject(new Error(typeof detail === "string" ? detail : xhr.responseText || "L’analyse a échoué."));
+      reject(new Error(errorMessage(detail, "L’analyse a échoué.")));
     };
     xhr.send(form);
   });
@@ -521,13 +540,13 @@ export function cleanedDownloadUrl(sessionId: string): string {
 export async function fetchCleanedFile(sessionId: string, originalName: string): Promise<File> {
   const res = await fetch(`${API_URL}/preprocessing/${sessionId}/cleaned`, { cache: "no-store" });
   if (!res.ok) {
-    let detail = "Impossible de récupérer le fichier nettoyé.";
+    let detail: unknown = null;
     try {
-      detail = (await res.json()).detail || detail;
+      detail = (await res.json()).detail;
     } catch {
       /* réponse non JSON */
     }
-    throw new Error(detail);
+    throw new Error(errorMessage(detail, "Impossible de récupérer le fichier nettoyé."));
   }
   const blob = await res.blob();
   const base = originalName.replace(/\.[^.]+$/, "");

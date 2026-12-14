@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,35 +92,41 @@ class ReportService:
 
     @staticmethod
     def _to_html(payload: dict) -> str:
+        # Toute valeur venant des données ou de l'utilisateur (nom de fichier, catégories,
+        # auteurs des décisions) est échappée : aucun HTML/JavaScript injecté ne s'exécute.
+        def e(value) -> str:
+            return html.escape("" if value is None else str(value), quote=True)
+
         a = payload["analysis"]
         totals = payload["anomaly_totals"]
         cats = "".join(
-            f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in totals["by_category"].items()
+            f"<tr><td>{e(k)}</td><td>{e(v)}</td></tr>" for k, v in totals["by_category"].items()
         )
         decisions = "".join(
-            f"<tr><td>{d['decision']}</td><td>{d.get('anomaly_id') or ''}</td>"
-            f"<td>{d.get('decided_by') or ''}</td></tr>"
+            f"<tr><td>{e(d['decision'])}</td><td>{e(d.get('anomaly_id'))}</td>"
+            f"<td>{e(d.get('decided_by'))}</td></tr>"
             for d in payload["decisions"]
         ) or "<tr><td colspan='3'>Aucune décision enregistrée</td></tr>"
+        # Pas de script ni d'attribut onclick : la page reste compatible avec une CSP stricte.
         return f"""<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"/>
-<title>Rapport — {a['original_filename']}</title>
+<title>Rapport — {e(a['original_filename'])}</title>
 <style>
 body{{font-family:Segoe UI,sans-serif;margin:2rem;color:#334155}}
 h1{{color:#072a66}} table{{border-collapse:collapse;width:100%;margin:1rem 0}}
 th,td{{border:1px solid #dbe3f0;padding:.5rem;text-align:left}}
 th{{background:#e8eef8}} .meta{{color:#64748b}}
-@media print{{button{{display:none}}}}
+@media print{{.hint{{display:none}}}}
 </style></head><body>
-<button onclick="window.print()">Imprimer / PDF</button>
+<p class="meta hint">Imprimer / PDF : Ctrl+P (⌘P sur Mac).</p>
 <h1>Rapport d’anomalies — INSTAD Data Quality AI</h1>
-<p class="meta">{payload['generated_at']} · v{payload['version']}</p>
-<p><strong>Fichier :</strong> {a['original_filename']}<br/>
-<strong>Score :</strong> {a['quality_score']} / 100<br/>
-<strong>SHA-256 :</strong> <code>{a['sha256']}</code><br/>
-<strong>Dimensions :</strong> {a['row_count']} × {a['column_count']}</p>
+<p class="meta">{e(payload['generated_at'])} · v{e(payload['version'])}</p>
+<p><strong>Fichier :</strong> {e(a['original_filename'])}<br/>
+<strong>Score :</strong> {e(a['quality_score'])} / 100<br/>
+<strong>SHA-256 :</strong> <code>{e(a['sha256'])}</code><br/>
+<strong>Dimensions :</strong> {e(a['row_count'])} × {e(a['column_count'])}</p>
 <h2>Anomalies</h2>
-<p>Total {totals['total']} · Erreurs {totals['errors']} · À vérifier {totals['to_verify']}</p>
+<p>Total {e(totals['total'])} · Erreurs {e(totals['errors'])} · À vérifier {e(totals['to_verify'])}</p>
 <table><thead><tr><th>Catégorie</th><th>Nombre</th></tr></thead><tbody>{cats}</tbody></table>
 <h2>Décisions humaines</h2>
 <table><thead><tr><th>Décision</th><th>Anomalie</th><th>Par</th></tr></thead><tbody>{decisions}</tbody></table>

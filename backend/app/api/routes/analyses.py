@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import limiter, upload_limit
 from app.database.session import get_db
 from app.models.analysis import Analysis
 from app.schemas.analysis import (
@@ -40,7 +41,9 @@ def get_analysis_service(
 
 
 @router.post("", response_model=AnalysisCreateResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit(upload_limit)
 async def create_analysis(
+    request: Request,  # requis par slowapi (limitation de débit par IP)
     file: UploadFile = File(..., description="Fichier CSV, Excel (.xlsx) ou SPSS (.sav)"),
     # Facultatif : sans valeur, la colonne identifiant est détectée automatiquement.
     id_column: str | None = Form(default=None),
@@ -333,7 +336,8 @@ def apply_corrections(
     path = service.corrections.apply_approved(analysis_id)
     return {
         "analysis_id": analysis_id,
-        "export_path": str(path),
+        # Nom seul : jamais le chemin absolu du serveur dans une réponse.
+        "export_path": path.name,
         "filename": path.name,
         "message": "Copie corrigée générée. Le fichier original n'a pas été modifié.",
     }

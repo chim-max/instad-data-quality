@@ -1,5 +1,7 @@
 """SQLAlchemy base and engine helpers."""
 
+import re
+
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -26,6 +28,10 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+_IDENT = re.compile(r"[a-z_][a-z0-9_]*")
+_SQL_TYPE = re.compile(r"[A-Z]+(\(\d+\))?( NOT NULL)?( DEFAULT \d+)?")
 
 
 def _ensure_sqlite_columns() -> None:
@@ -58,6 +64,11 @@ def _ensure_sqlite_columns() -> None:
                 continue
             existing = {col["name"] for col in inspector.get_columns(table)}
             if column not in existing:
+                # Seul SQL construit par f-string du projet : les noms viennent de la liste
+                # constante ci-dessus (jamais de l'utilisateur) et sont revérifiés ici, car un
+                # identifiant SQL ne peut pas être passé en paramètre lié.
+                if not (_IDENT.fullmatch(table) and _IDENT.fullmatch(column) and _SQL_TYPE.fullmatch(sql_type)):
+                    raise ValueError(f"Migration refusée : identifiant invalide ({table}.{column}).")
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
 
 

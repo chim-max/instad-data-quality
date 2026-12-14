@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 
+from app.core.config import Settings, get_settings
+from app.core.rate_limit import limiter, preprocessing_limit
+from app.core.security import check_upload, read_upload
 from app.schemas.preprocessing import StepResult
 from app.services.preprocessing_service import (
     InvalidFile,
@@ -14,12 +19,14 @@ from app.services.preprocessing_service import (
 
 router = APIRouter(prefix="/preprocessing", tags=["preprocessing"])
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-
 _service = PreprocessingService()  # un seul magasin de sessions partagé (prototype local)
 
 
-def get_preprocessing_service() -> PreprocessingService:
+def get_preprocessing_service(settings: Settings = Depends(get_settings)) -> PreprocessingService:
+    # Limites relues depuis les réglages (variables d'environnement) à chaque requête.
+    _service.ttl_seconds = settings.temp_ttl_minutes * 60
+    _service.max_rows = settings.max_rows
+    _service.max_columns = settings.max_columns
     return _service
 
 
@@ -41,17 +48,22 @@ def _not_found() -> HTTPException:
         "Le fichier original n'est jamais modifié."
     ),
 )
+@limiter.limit(preprocessing_limit)
 async def create_session(
+    request: Request,  # requis par slowapi (limitation de débit par IP)
     file: UploadFile = File(..., description="Fichier CSV ou Excel (.xlsx)"),
     service: PreprocessingService = Depends(get_preprocessing_service),
+    settings: Settings = Depends(get_settings),
 ) -> StepResult:
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Fichier trop volumineux (50 Mo maximum).")
+    # Lecture bornée puis validation (taille, extension, octets magiques, archive xlsx,
+    # antivirus optionnel) AVANT que pandas n'ouvre quoi que ce soit.
+    content = await read_upload(file, settings)
+    validated = check_upload(file.filename or "", content, settings)
     try:
-        return StepResult(**service.create(content, file.filename or "data.csv"))
+        # Seul le nom nettoyé (display_name) est conservé, pour l'affichage.
+        return StepResult(**service.create(content, validated.display_name))
     except InvalidFile as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail={"code": "invalid_file", "message": str(exc)}) from exc
 
 
 @router.get("/{session_id}/size", response_model=StepResult, summary="Afficher la taille actuelle")
@@ -157,5 +169,12 @@ def download_cleaned(
     return Response(
         content=data,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": _attachment(filename)},
     )
+
+
+def _attachment(filename: str) -> str:
+    """En-tête Content-Disposition sûr : repli ASCII + nom UTF-8 encodé (RFC 6266)."""
+    ascii_name = filename.encode("ascii", "ignore").decode() or "fichier_nettoye.csv"
+    ascii_name = ascii_name.replace('"', "").replace("\\", "")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"

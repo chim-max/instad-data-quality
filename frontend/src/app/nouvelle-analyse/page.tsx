@@ -7,7 +7,8 @@ import { Icon } from "@/components/icons";
 import { Badge, ErrorBlock, InfoBlock, btnSecondary, cardClass, formatBytes } from "@/components/ui";
 import { createAnalysisWithProgress } from "@/lib/api";
 
-const MAX_BYTES = 20 * 1024 * 1024;
+// Même limite que le serveur (MAX_UPLOAD_MB, 50 Mo par défaut) : refus immédiat côté navigateur.
+const MAX_BYTES = 50 * 1024 * 1024;
 
 /** Contrôles exécutés par l'analyse automatique (affichés pendant le calcul). */
 const CHECKS = [
@@ -75,7 +76,7 @@ export default function NouvelleAnalysePage() {
       return;
     }
     if (next.size > MAX_BYTES) {
-      setError("Le fichier dépasse la taille maximale autorisée (20 Mo).");
+      setError("Le fichier dépasse la taille maximale autorisée (50 Mo).");
       return;
     }
     setError(null);
@@ -157,7 +158,7 @@ export default function NouvelleAnalysePage() {
             <div className="flex flex-col gap-0.5">
               <span className="text-title text-on-surface">Glissez-déposez votre fichier ici ou parcourez</span>
               <span className="text-body-sm text-on-surface-variant">
-                Formats acceptés : CSV (.csv), Excel (.xlsx), SPSS (.sav) · Taille maximale : 20 Mo · L’analyse
+                Formats acceptés : CSV (.csv), Excel (.xlsx), SPSS (.sav) · Taille maximale : 50 Mo · L’analyse
                 démarre dès le dépôt.
               </span>
             </div>

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import threading
 from pathlib import Path
 from typing import Any, Literal
 
@@ -11,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.security import get_extension
+from app.core.upload_security import neutralize_formulas
 from app.models.analysis import Analysis, Anomaly
 from app.schemas.analysis import (
     AnalysisDetail,
@@ -38,6 +42,24 @@ from app.services.validation_service import ValidationService
 from app.services.working_copy_service import WorkingCopyService
 from app.services.yaml_rules_service import YamlRulesService
 
+logger = logging.getLogger(__name__)
+
+# Résultat du calcul : (chargé, profil, anomalies, score, aperçu, colonnes, id, raison).
+_Computed = tuple
+
+# Sémaphore partagé par tout le processus, recréé seulement si la limite change.
+_slots_lock = threading.Lock()
+_slots: tuple[int, threading.BoundedSemaphore] | None = None
+
+
+def _analysis_slots(limit: int) -> threading.BoundedSemaphore:
+    global _slots
+    with _slots_lock:
+        if _slots is None or _slots[0] != limit:
+            _slots = (limit, threading.BoundedSemaphore(max(1, limit)))
+        return _slots[1]
+
+
 class AnalysisService:
     def __init__(self, settings: Settings, db: Session):
         self.settings = settings
@@ -61,33 +83,60 @@ class AnalysisService:
         self.reports = ReportService(settings, db)
 
     async def create_from_upload(self, upload: UploadFile, id_column: str | None = None) -> AnalysisDetail:
+        # 1. Validation (taille, extension, octets magiques, archive xlsx) AVANT toute
+        #    lecture par pandas/pyreadstat, puis stockage sous un nom uuid.
         stored = await self.files.save_upload(upload)
-        loaded = self.files.load_dataset(stored.working_path)
-        df = loaded.dataframe
 
-        # Colonne identifiant : celle demandée si elle existe, sinon détection automatique
-        # (nom évocateur — id, identifiant, id_menage, NUMSEQ… — ou valeurs 100 % uniques).
-        if id_column and id_column in df.columns:
-            id_reason: str | None = "choisie"
-        else:
-            id_column, id_reason = detect_id_column(df)
+        # 2. Limite d'analyses simultanées : on refuse plutôt que d'empiler les calculs.
+        slots = _analysis_slots(self.settings.max_concurrent_analyses)
+        if not slots.acquire(blocking=False):
+            self.files.discard(stored)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "code": "too_many_analyses",
+                    "message": "Trop d'analyses en cours. Réessayez dans un instant.",
+                },
+            )
 
-        profile = self.profiling.profile(df)
-        detected = self.anomalies.detect_all(df, id_column=id_column)
-        detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
-        detected.extend(self.coherence.detect_all(df))
-        detected.extend(self.formats.detect_all(df))  # balises HTML, dates invalides
-        detected.extend(self.yaml_rules.detect_all(df))
-        # Prefer YAML-guided columns for outliers when configured
-        preferred = self.yaml_rules.preferred_iqr_columns()
-        excluded = self.yaml_rules.excluded_columns()
-        numeric_hint = None
-        if preferred:
-            numeric_hint = [c for c in preferred if c in df.columns and c not in excluded]
-        detected.extend(self.outliers.detect_all(df, columns=numeric_hint, exclude=excluded))
-        score = self.scoring.compute(profile, detected)
-        preview = self.profiling.preview(df)
-        columns = [str(c) for c in df.columns]
+        # 3. Calcul lourd dans un thread, borné par un délai. Le créneau est libéré par le
+        #    thread lui-même (finally) : même après un dépassement de délai, il reste occupé
+        #    tant que le calcul n'est pas réellement terminé.
+        def run() -> _Computed:
+            try:
+                return self._compute(stored, id_column)
+            finally:
+                slots.release()
+
+        try:
+            computed = await asyncio.wait_for(
+                asyncio.to_thread(run), timeout=self.settings.analysis_timeout_seconds
+            )
+        except asyncio.TimeoutError:
+            self.files.discard(stored)
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail={
+                    "code": "analysis_timeout",
+                    "message": "L'analyse a dépassé le délai autorisé. Essayez avec un fichier plus petit.",
+                },
+            ) from None
+        except HTTPException:
+            self.files.discard(stored)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # Jamais de trace ni de chemin renvoyés au client ; seul le type est journalisé.
+            self.files.discard(stored)
+            logger.error("Échec de l'analyse (%s)", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "code": "analysis_failed",
+                    "message": "Impossible d'analyser ce fichier : contenu illisible ou non pris en charge.",
+                },
+            ) from None
+
+        loaded, profile, detected, score, preview, columns, id_column, id_reason = computed
 
         analysis = Analysis(
             id=stored.analysis_id,
@@ -134,6 +183,37 @@ class AnalysisService:
         self.db.refresh(analysis)
 
         return self._to_detail(analysis, profile, score, preview, columns, anomaly_rows)
+
+    def _compute(self, stored, id_column: str | None) -> _Computed:
+        """Partie purement calculatoire (aucune écriture en base) : exécutée dans un thread."""
+        loaded = self.files.load_dataset(stored.working_path)
+        df = loaded.dataframe
+        self.files.check_limits(df)  # nombre maximal de lignes / colonnes
+
+        # Colonne identifiant : celle demandée si elle existe, sinon détection automatique
+        # (nom évocateur — id, identifiant, id_menage, NUMSEQ… — ou valeurs 100 % uniques).
+        if id_column and id_column in df.columns:
+            id_reason: str | None = "choisie"
+        else:
+            id_column, id_reason = detect_id_column(df)
+
+        profile = self.profiling.profile(df)
+        detected = self.anomalies.detect_all(df, id_column=id_column)
+        detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
+        detected.extend(self.coherence.detect_all(df))
+        detected.extend(self.formats.detect_all(df))  # balises HTML, dates invalides
+        detected.extend(self.yaml_rules.detect_all(df))
+        # Prefer YAML-guided columns for outliers when configured
+        preferred = self.yaml_rules.preferred_iqr_columns()
+        excluded = self.yaml_rules.excluded_columns()
+        numeric_hint = None
+        if preferred:
+            numeric_hint = [c for c in preferred if c in df.columns and c not in excluded]
+        detected.extend(self.outliers.detect_all(df, columns=numeric_hint, exclude=excluded))
+        score = self.scoring.compute(profile, detected)
+        preview = self.profiling.preview(df)
+        columns = [str(c) for c in df.columns]
+        return (loaded, profile, detected, score, preview, columns, id_column, id_reason)
 
     def list_analyses(self) -> list[AnalysisSummary]:
         rows = self.db.query(Analysis).order_by(Analysis.created_at.desc()).all()
@@ -190,7 +270,7 @@ class AnalysisService:
     ) -> Path:
         """Write dictionary-only export under data/exports/ — never microdata rows."""
         dictionary = self.get_dictionary(analysis_id)
-        frame = self.spss.dictionary_to_frame(dictionary)
+        frame = neutralize_formulas(self.spss.dictionary_to_frame(dictionary))
         safe_stem = Path(dictionary.source_filename).stem
         out_name = f"{analysis_id}__dictionnaire_{safe_stem}.{export_format}"
         out_path = self.settings.exports_dir / out_name

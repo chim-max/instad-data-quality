@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +13,8 @@ import pandas as pd
 from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import Settings
-from app.core.security import get_extension, sha256_file, validate_upload
+from app.core.security import check_upload, get_extension, read_upload, rejected_to_http, sha256_file
+from app.core.upload_security import UploadRejected
 from app.schemas.analysis import SpssDictionary
 from app.services.spss_service import SpssService
 
@@ -35,90 +38,118 @@ class LoadedDataset:
     source_format: str = "csv"
 
 
+logger = logging.getLogger(__name__)
+
+
 class FileService:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.spss = SpssService()
 
     async def save_upload(self, upload: UploadFile) -> StoredFile:
-        safe_name = validate_upload(upload, self.settings)
-        analysis_id = str(uuid.uuid4())
-        ext = get_extension(safe_name)
-        stored_filename = f"{analysis_id}__{safe_name}"
+        """Valide puis enregistre le fichier envoyé.
 
+        1) lecture bornée en mémoire, 2) validate_upload (+ ClamAV si activé) AVANT toute
+        ouverture par pandas / pyreadstat, 3) stockage sous un nom généré (uuid) : le nom
+        donné par l'utilisateur ne touche jamais le disque (affichage seulement).
+        """
+        data = await read_upload(upload, self.settings)
+        validated = check_upload(upload.filename or "", data, self.settings)
+        if validated.extension not in self.settings.allowed_extensions:
+            raise rejected_to_http(
+                UploadRejected(
+                    "bad_extension",
+                    "Format non pris en charge pour l'analyse. Formats acceptés : CSV, XLSX, SAV.",
+                )
+            )
+        analysis_id = str(uuid.uuid4())
+        stored_filename = validated.stored_name
         original_path = self.settings.originals_dir / stored_filename
         working_path = self.settings.working_dir / stored_filename
-
         if original_path.exists():
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Conflit de stockage : le fichier original existe déjà.",
             )
-
-        size = 0
         try:
-            with original_path.open("wb") as out:
-                while True:
-                    chunk = await upload.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    if size > self.settings.max_upload_bytes:
-                        out.close()
-                        original_path.unlink(missing_ok=True)
-                        raise HTTPException(
-                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                            detail=(
-                                f"Fichier trop volumineux "
-                                f"(max {self.settings.max_upload_bytes // (1024 * 1024)} Mo)."
-                            ),
-                        )
-                    out.write(chunk)
-        except HTTPException:
-            raise
-        except Exception as exc:  # noqa: BLE001
+            original_path.write_bytes(data)
+            shutil.copy2(original_path, working_path)
+        except OSError as exc:
             original_path.unlink(missing_ok=True)
+            working_path.unlink(missing_ok=True)
+            logger.error("Échec d'enregistrement d'un fichier téléversé (%s)", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Échec de l'enregistrement du fichier : {exc}",
+                detail="Échec de l'enregistrement du fichier.",
             ) from exc
-        finally:
-            await upload.close()
-
-        if size == 0:
-            original_path.unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Fichier vide.",
-            )
-
-        shutil.copy2(original_path, working_path)
-        digest = sha256_file(original_path)
 
         mime_map = {
             ".csv": "text/csv",
             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             ".sav": "application/x-spss-sav",
         }
-        mime_hint = mime_map.get(ext, "application/octet-stream")
-
         return StoredFile(
             analysis_id=analysis_id,
-            original_filename=safe_name,
+            original_filename=validated.display_name,
             stored_filename=stored_filename,
             original_path=original_path,
             working_path=working_path,
-            sha256=digest,
-            file_size_bytes=size,
-            mime_hint=mime_hint,
+            sha256=validated.sha256,
+            file_size_bytes=validated.size,
+            mime_hint=mime_map.get(validated.extension, "application/octet-stream"),
         )
+
+    def discard(self, stored: StoredFile) -> None:
+        """Supprime les copies d'un fichier refusé après enregistrement (lecture impossible, limites…)."""
+        for path in (stored.original_path, stored.working_path):
+            path.unlink(missing_ok=True)
+
+    def purge_old_exports(self) -> int:
+        """Supprime les exports (fichiers corrigés, rapports, dictionnaires) plus vieux que
+        `temp_ttl_minutes` : ils sont régénérés à chaque demande. Originaux jamais touchés."""
+        limit = time.time() - self.settings.temp_ttl_minutes * 60
+        removed = 0
+        folder = self.settings.exports_dir
+        if not folder.is_dir():
+            return 0
+        for path in folder.iterdir():
+            try:
+                # Fichiers cachés (.gitkeep…) conservés.
+                if path.is_file() and not path.name.startswith(".") and path.stat().st_mtime < limit:
+                    path.unlink()
+                    removed += 1
+            except OSError:
+                pass  # fichier en cours de téléchargement : supprimé au prochain passage
+        return removed
+
+    def check_limits(self, df: pd.DataFrame) -> None:
+        """Refuse les fichiers trop grands (lignes / colonnes) : protège la mémoire du serveur."""
+        if df.shape[1] > self.settings.max_columns:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "too_many_columns",
+                    "message": f"Fichier refusé : plus de {self.settings.max_columns} colonnes.",
+                },
+            )
+        if df.shape[0] > self.settings.max_rows:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "too_many_rows",
+                    "message": f"Fichier refusé : plus de {self.settings.max_rows:,} lignes.".replace(",", " "),
+                },
+            )
 
     def load_dataset(self, path: Path) -> LoadedDataset:
         """Load a working copy. For .sav, also extract the SPSS dictionary."""
         ext = get_extension(path.name)
         try:
             if ext == ".csv":
-                return LoadedDataset(dataframe=pd.read_csv(path), source_format="csv")
+                # nrows : on ne charge jamais plus que la limite (+1 pour la détecter).
+                return LoadedDataset(
+                    dataframe=pd.read_csv(path, nrows=self.settings.max_rows + 1), source_format="csv"
+                )
             if ext == ".xlsx":
                 return LoadedDataset(
                     dataframe=pd.read_excel(path, engine="openpyxl"),
@@ -134,10 +165,12 @@ class FileService:
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Impossible de lire le fichier : {exc}",
-            ) from exc
+            # Message générique : jamais de chemin ni de trace renvoyés au client.
+            logger.warning("Lecture impossible d'un fichier %s (%s)", ext, type(exc).__name__)
+            detail = "Impossible de lire le fichier : contenu illisible ou corrompu."
+            if self.settings.debug:
+                detail += f" ({type(exc).__name__})"
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail) from exc
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Extension non supportée pour lecture : {ext}",

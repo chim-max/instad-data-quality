@@ -105,11 +105,15 @@ $env:PYTHONPATH = "$PWD\backend"
 pytest backend\tests -v
 ```
 
-## Sécurité (Phase 1)
+## Sécurité
 
-- Extensions limitées à `.csv` et `.xlsx`
-- Taille max. 20 Mo
-- Noms de fichiers nettoyés
+Détail complet et contrôles à lancer : [SECURITY.md](SECURITY.md).
+
+- Extensions limitées à `.csv`, `.xlsx` et `.sav`, avec vérification du contenu réel
+  (octets d'en-tête, macros, bombe zip) avant toute lecture
+- Taille max. 50 Mo (`MAX_UPLOAD_MB`), limites de lignes / colonnes, délai d'analyse
+- Fichier stocké sous un nom uuid ; nom d'origine nettoyé, pour l'affichage seulement
+- Formules neutralisées dans les fichiers exportés (CSV / Excel)
 - Original jamais écrasé
 - Empreinte SHA-256 stockée
 - Aucun envoi vers un service cloud / API externe

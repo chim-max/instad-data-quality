@@ -117,7 +117,7 @@ def test_sav_original_preserved(client, sample_sav, tmp_data_dirs):
     analysis_id = analysis["id"]
     sha = analysis["sha256"]
 
-    stored_files = list(tmp_data_dirs.originals_dir.glob(f"{analysis_id}__*"))
+    stored_files = list(tmp_data_dirs.originals_dir.glob("*"))
     assert len(stored_files) == 1
     assert stored_files[0].read_bytes() == original_bytes
     assert sha256_file(stored_files[0]) == sha

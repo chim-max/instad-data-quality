@@ -58,8 +58,9 @@ def test_reject_invalid_extension(client, tmp_path):
             "/api/v1/analyses",
             files={"file": ("notes.txt", handle, "text/plain")},
         )
-    assert response.status_code == 400
-    assert "Extension" in response.json()["detail"]
+    # Refus avant toute lecture : 422 avec un code et un message en français.
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "bad_extension"
 
 
 def test_original_preserved(client, sample_csv, tmp_data_dirs):
@@ -75,14 +76,14 @@ def test_original_preserved(client, sample_csv, tmp_data_dirs):
     sha = analysis["sha256"]
 
     # Find stored original
-    stored_files = list(tmp_data_dirs.originals_dir.glob(f"{analysis_id}__*"))
+    stored_files = list(tmp_data_dirs.originals_dir.glob("*"))
     assert len(stored_files) == 1
     stored = stored_files[0]
     assert stored.read_bytes() == original_bytes
     assert sha256_file(stored) == sha
 
     # Working copy exists separately
-    working_files = list(tmp_data_dirs.working_dir.glob(f"{analysis_id}__*"))
+    working_files = list(tmp_data_dirs.working_dir.glob("*"))
     assert len(working_files) == 1
     assert working_files[0].resolve() != stored.resolve()
 

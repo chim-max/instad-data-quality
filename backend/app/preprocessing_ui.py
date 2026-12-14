@@ -3,10 +3,13 @@ INSTAD Data Quality AI - Prétraitement + analyse dans un seul écran (Gradio).
 Monté dans le backend FastAPI sur /preprocessing (voir app/main.py).
 """
 import html
+import io
 import os
 import re
 import tempfile
+import time
 from datetime import datetime
+from pathlib import Path
 
 import gradio as gr
 import httpx
@@ -14,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from app.core.config import get_settings
+from app.core.upload_security import UploadRejected, neutralize_formulas, validate_upload
 
 BLANK = r"^\s*$"
 BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000")
@@ -43,18 +47,34 @@ def _need_df(df):
 def load_file(path):
     if path is None:
         raise gr.Error("Aucun fichier sélectionné.")
+    settings = get_settings()
     ext = os.path.splitext(path)[1].lower()
-    if ext in (".xlsx", ".xls"):
-        df = pd.read_excel(path)
-    elif ext == ".csv":
-        try:
-            df = pd.read_csv(path, sep=None, engine="python", encoding="utf-8")
-        except UnicodeDecodeError:
-            df = pd.read_csv(path, sep=None, engine="python", encoding="latin-1")
-    else:
+    if ext not in (".csv", ".xlsx", ".xls"):
         raise gr.Error("Format non supporté (CSV ou Excel uniquement).")
-    name = os.path.basename(path)
-    return df, name, f"Fichier chargé : {_size(df)}", df.head(20)
+    if os.path.getsize(path) > settings.max_upload_bytes:
+        raise gr.Error(f"Fichier trop volumineux (maximum {settings.max_upload_mb} Mo).")
+    data = Path(path).read_bytes()
+    # Même contrôle que l'API, AVANT que pandas n'ouvre le fichier : octets d'en-tête,
+    # macros / bombe zip / zip slip pour .xlsx, exécutable déguisé en .csv…
+    try:
+        validated = validate_upload(os.path.basename(path), data, max_bytes=settings.max_upload_bytes)
+    except UploadRejected as exc:
+        raise gr.Error(exc.message) from None
+    try:
+        if ext in (".xlsx", ".xls"):
+            df = pd.read_excel(io.BytesIO(data))
+        else:
+            try:
+                df = pd.read_csv(io.BytesIO(data), sep=None, engine="python", encoding="utf-8")
+            except UnicodeDecodeError:
+                df = pd.read_csv(io.BytesIO(data), sep=None, engine="python", encoding="latin-1")
+    except Exception:  # noqa: BLE001 — message générique, sans détail technique
+        raise gr.Error("Fichier illisible : contenu corrompu ou format non reconnu.") from None
+    if df.shape[1] > settings.max_columns:
+        raise gr.Error(f"Trop de colonnes : {settings.max_columns} au maximum.")
+    if df.shape[0] > settings.max_rows:
+        raise gr.Error(f"Trop de lignes : {settings.max_rows} au maximum.")
+    return df, validated.display_name, f"Fichier chargé : {_size(df)}", df.head(20)
 
 
 def show_size(df):
@@ -150,12 +170,33 @@ def detect_bad_dates(df):
     return f"{len(out)} date(s) aberrante(s) dans {cols}.", out
 
 
+# Dossier temporaire unique pour les téléchargements, purgé des fichiers trop anciens.
+_DOWNLOAD_DIR = Path(tempfile.gettempdir()) / "instad_dq_downloads"
+
+
+def _purge_old_downloads() -> None:
+    limit = time.time() - get_settings().temp_ttl_minutes * 60
+    if not _DOWNLOAD_DIR.is_dir():
+        return
+    for folder in _DOWNLOAD_DIR.iterdir():
+        try:
+            if folder.stat().st_mtime < limit:
+                for f in folder.iterdir():
+                    f.unlink(missing_ok=True)
+                folder.rmdir()
+        except OSError:
+            pass  # fichier encore ouvert : il sera supprimé au prochain passage
+
+
 # 8. Télécharger le fichier nettoyé
 def download_clean(df, name):
     _need_df(df)
-    base = os.path.splitext(name or "data")[0]
-    path = os.path.join(tempfile.mkdtemp(), f"{base}_nettoye.csv")
-    df.to_csv(path, index=False, encoding="utf-8-sig")
+    _purge_old_downloads()
+    base = os.path.splitext(os.path.basename(name or "data"))[0] or "data"
+    _DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    path = os.path.join(tempfile.mkdtemp(dir=_DOWNLOAD_DIR), f"{base}_nettoye.csv")
+    # Formules (=, +, -, @) neutralisées : le fichier s'ouvre sans danger dans un tableur.
+    neutralize_formulas(df).to_csv(path, index=False, encoding="utf-8-sig")
     return path
 
 
@@ -174,9 +215,14 @@ def run_analysis(df, name, id_column):
             timeout=180,
         )
     except httpx.HTTPError as exc:
-        raise gr.Error(f"Moteur d'analyse injoignable ({url}) : {exc}")
+        raise gr.Error("Moteur d'analyse injoignable. Vérifiez que le backend est démarré.") from exc
     if resp.status_code >= 400:
-        raise gr.Error(f"Analyse refusée (code {resp.status_code}) : {resp.text[:300]}")
+        try:
+            detail = resp.json().get("detail")
+        except ValueError:
+            detail = None
+        message = detail.get("message") if isinstance(detail, dict) else detail
+        raise gr.Error(f"Analyse refusée (code {resp.status_code}) : {str(message or '')[:300]}")
 
     analysis = resp.json()["analysis"]
     score = analysis.get("score") or {}
@@ -225,7 +271,8 @@ def run_analysis(df, name, id_column):
     return summary, score_df, anomaly_df
 
 
-with gr.Blocks(title="INSTAD Data Quality AI - Prétraitement et analyse") as demo:
+# delete_cache : Gradio supprime toutes les heures ses fichiers téléversés de plus d'une heure.
+with gr.Blocks(title="INSTAD Data Quality AI - Prétraitement et analyse", delete_cache=(3600, 3600)) as demo:
     gr.Markdown(
         "# INSTAD Data Quality AI\n"
         "### Étape 1 : prétraitement des données · Étape 2 : analyse de qualité"

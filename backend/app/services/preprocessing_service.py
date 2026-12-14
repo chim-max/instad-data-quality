@@ -14,6 +14,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -23,8 +24,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from app.core.upload_security import neutralize_formulas
+
 BLANK = r"^\s*$"
 MAX_SESSIONS = 20
+SESSION_TTL_SECONDS = 60 * 60  # sessions inactives purgées après 1 h (remplacé par les réglages)
 PREVIEW_ROWS = 20
 TABLE_ROWS = 100
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".xls"}
@@ -44,29 +48,56 @@ class _Session:
     filename: str
     original: pd.DataFrame
     current: pd.DataFrame
+    last_used: float = 0.0
 
 
 class PreprocessingService:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        ttl_seconds: float = SESSION_TTL_SECONDS,
+        max_rows: int | None = None,
+        max_columns: int | None = None,
+    ) -> None:
         self._sessions: OrderedDict[str, _Session] = OrderedDict()
         self._lock = threading.Lock()
+        self.ttl_seconds = ttl_seconds
+        self.max_rows = max_rows
+        self.max_columns = max_columns
 
     # ---- gestion des sessions -------------------------------------------------
     def create(self, content: bytes, filename: str) -> dict[str, Any]:
         df = self._read(content, filename)
+        self._check_limits(df)
         sid = uuid.uuid4().hex
         with self._lock:
-            self._sessions[sid] = _Session(filename, df, df.copy())
+            self._purge_expired()
+            self._sessions[sid] = _Session(filename, df, df.copy(), time.monotonic())
             while len(self._sessions) > MAX_SESSIONS:
                 self._sessions.popitem(last=False)
         return self._result(sid, "load", f"Fichier chargé : {self._size(df)}", df.head(PREVIEW_ROWS))
 
     def _get(self, sid: str) -> _Session:
         with self._lock:
+            self._purge_expired()
             session = self._sessions.get(sid)
+            if session is not None:
+                session.last_used = time.monotonic()
+                self._sessions.move_to_end(sid)
         if session is None:
             raise SessionNotFound(sid)
         return session
+
+    def _purge_expired(self) -> None:
+        """Libère la mémoire des sessions inactives depuis plus de `ttl_seconds` (verrou tenu)."""
+        limit = time.monotonic() - self.ttl_seconds
+        for sid in [k for k, s in self._sessions.items() if s.last_used < limit]:
+            del self._sessions[sid]
+
+    def _check_limits(self, df: pd.DataFrame) -> None:
+        if self.max_columns is not None and df.shape[1] > self.max_columns:
+            raise InvalidFile(f"Trop de colonnes : {self.max_columns} au maximum.")
+        if self.max_rows is not None and df.shape[0] > self.max_rows:
+            raise InvalidFile(f"Trop de lignes : {self.max_rows} au maximum.")
 
     # ---- étapes ---------------------------------------------------------------
     def size(self, sid: str) -> dict[str, Any]:
@@ -162,7 +193,8 @@ class PreprocessingService:
     def cleaned_csv(self, sid: str, bom: bool = False) -> tuple[bytes, str]:
         s = self._get(sid)
         base = os.path.splitext(s.filename)[0]
-        text = s.current.to_csv(index=False)
+        # Formules (=, +, -, @) neutralisées : le CSV s'ouvre sans danger dans un tableur.
+        text = neutralize_formulas(s.current).to_csv(index=False)
         data = text.encode("utf-8-sig" if bom else "utf-8")
         return data, f"{base}_nettoye.csv"
 
@@ -188,7 +220,8 @@ class PreprocessingService:
             else:
                 df = pd.read_excel(io.BytesIO(content))
         except Exception as exc:  # fichier corrompu, séparateur introuvable, etc.
-            raise InvalidFile(f"Fichier illisible : {exc}") from exc
+            # Message générique : jamais le détail de l'exception (chemins, contenu).
+            raise InvalidFile("Fichier illisible : contenu corrompu ou format non reconnu.") from exc
         df.columns = [str(c) for c in df.columns]
         # Pandas lit une colonne d'entiers contenant des vides comme des décimaux (34 -> 34.0).
         # On repasse ces colonnes en entiers « nullables » pour que le CSV nettoyé reste fidèle.

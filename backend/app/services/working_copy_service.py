@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.security import get_extension
+from app.core.upload_security import neutralize_formulas
 from app.models.analysis import Analysis, Correction
 from app.services.file_service import FileService
 
@@ -238,12 +239,15 @@ class WorkingCopyService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Refus : l'original ne correspond plus à l'empreinte SHA-256.",
             )
-        df = self.materialize(analysis)
+        # Cellules commençant par = + - @ préfixées d'une apostrophe : le tableur ne les
+        # exécute pas comme formules (injection CSV/Excel).
+        df = neutralize_formulas(self.materialize(analysis))
         ext = get_extension(analysis.original_filename) or ".csv"
         if ext not in (".csv", ".xlsx"):
             ext = ".csv"  # .sav : export texte, jamais de SPSS binaire réécrit
         stem = Path(analysis.original_filename).stem
         self.settings.exports_dir.mkdir(parents=True, exist_ok=True)
+        self.files.purge_old_exports()
         out = self.settings.exports_dir / f"{analysis.id}__{stem}_corrige{ext}"
         if ext == ".xlsx":
             df.to_excel(out, index=False, engine="openpyxl")

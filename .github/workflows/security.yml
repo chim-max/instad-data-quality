@@ -1,0 +1,50 @@
+# Contrôles de sécurité et tests, à chaque push et pull request.
+# Audit des dépendances : pip-audit (Python) et npm audit (frontend).
+# Ne JAMAIS corriger automatiquement avec `npm audit fix --force` : les mises à jour
+# majeures se font à la main, puis on relance les tests.
+name: Sécurité et tests
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # chaque lundi : nouvelles vulnérabilités publiées
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Installer les dépendances épinglées
+        run: python -m pip install -r requirements.txt
+      - name: Tests (pytest)
+        run: python -m pytest -q
+      - name: Audit des dépendances Python (pip-audit)
+        run: python -m pip_audit -r requirements.txt
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Vérification des types (tsc)
+        run: npx tsc --noEmit
+      - name: Audit des dépendances npm (sans correction automatique)
+        run: npm audit --omit=dev --audit-level=high

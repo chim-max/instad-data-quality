@@ -23,7 +23,13 @@ data/incoming_sav/*
 data/*.db
 *.db
 .env
+.env.*
+!.env.example
 frontend/.env.local
+*.sqlite
+*.sqlite3
+*.pem
+*.key
 backend/app/rules/instad_rules.yaml
 
 # OS / IDE
