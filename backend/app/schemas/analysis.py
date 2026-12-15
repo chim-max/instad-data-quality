@@ -73,6 +73,8 @@ class ScoreBreakdown(BaseModel):
     total: float
     weights: dict[str, float]
     notes: dict[str, str]
+    # Cellules contrôlées / invalides de la dimension « validité » (absent des anciens scores).
+    validity_cells: dict[str, int] | None = None
 
 
 class ColumnProfile(BaseModel):

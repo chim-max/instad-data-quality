@@ -138,8 +138,9 @@ export default function ComparaisonPage() {
   const { before, after } = data.summary;
   const hasCorrections = data.changes.cells_corrected > 0 || data.changes.rows_removed > 0;
   const maxType = Math.max(1, ...data.by_type.map((t) => Math.max(t.before, t.after)));
+  const scoreRow = { label: "Score de qualité (/100)", b: before.score, a: after.score, better: "up" as Better, digits: 1 };
+  const validityCells = data.validity_cells;
   const summaryRows: { label: string; b: number | null; a: number | null; better: Better; digits?: number }[] = [
-    { label: "Score de qualité (/100)", b: before.score, a: after.score, better: "up", digits: 1 },
     { label: "Lignes", b: before.rows, a: after.rows, better: "none" },
     { label: "Colonnes", b: before.columns, a: after.columns, better: "none" },
     { label: "Problèmes détectés", b: before.total, a: after.total, better: "down" },
@@ -196,6 +197,35 @@ export default function ComparaisonPage() {
               </tr>
             </thead>
             <tbody>
+              <tr className={trClass}>
+                <td className={`${tdClass} font-semibold`}>{scoreRow.label}</td>
+                <td className={`${tdClass} text-right tabular-nums`}>{fmt(scoreRow.b, scoreRow.digits)}</td>
+                <td className={`${tdClass} text-right tabular-nums font-semibold`}>{fmt(scoreRow.a, scoreRow.digits)}</td>
+                <td className={`${tdClass} text-right`}>
+                  <Delta before={scoreRow.b} after={scoreRow.a} better={scoreRow.better} digits={scoreRow.digits} />
+                </td>
+              </tr>
+              {/* Détail du score : contribution de chaque dimension (avant → après). */}
+              {data.score_dimensions.map((d) => (
+                <tr key={d.key} className={trClass}>
+                  <td className={`${tdClass} pl-8 text-on-surface-variant`}>
+                    {d.label}
+                    {d.weight != null ? <span className="tabular-nums"> (/{fmt(d.weight)})</span> : null}
+                    {d.key === "validity" && validityCells?.before && validityCells.after ? (
+                      <span className="mt-0.5 block text-body-sm tabular-nums">
+                        Cellules invalides : {fmt(validityCells.before.invalid)} → {fmt(validityCells.after.invalid)}
+                        {" "}
+                        sur {fmt(validityCells.after.checked)} contrôlée(s)
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className={`${tdClass} text-right tabular-nums text-on-surface-variant`}>{fmt(d.before, 2)}</td>
+                  <td className={`${tdClass} text-right tabular-nums`}>{fmt(d.after, 2)}</td>
+                  <td className={`${tdClass} text-right`}>
+                    <Delta before={d.before} after={d.after} better="up" digits={2} />
+                  </td>
+                </tr>
+              ))}
               {summaryRows.map((r) => (
                 <tr key={r.label} className={trClass}>
                   <td className={tdClass}>{r.label}</td>
@@ -203,16 +233,6 @@ export default function ComparaisonPage() {
                   <td className={`${tdClass} text-right tabular-nums font-semibold`}>{fmt(r.a, r.digits)}</td>
                   <td className={`${tdClass} text-right`}>
                     <Delta before={r.b} after={r.a} better={r.better} digits={r.digits} />
-                  </td>
-                </tr>
-              ))}
-              {data.score_dimensions.map((d) => (
-                <tr key={d.key} className={trClass}>
-                  <td className={`${tdClass} pl-8 text-on-surface-variant`}>Score — {d.label}</td>
-                  <td className={`${tdClass} text-right tabular-nums`}>{fmt(d.before, 1)}</td>
-                  <td className={`${tdClass} text-right tabular-nums`}>{fmt(d.after, 1)}</td>
-                  <td className={`${tdClass} text-right`}>
-                    <Delta before={d.before} after={d.after} better="up" digits={1} />
                   </td>
                 </tr>
               ))}

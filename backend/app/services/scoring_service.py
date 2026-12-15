@@ -46,6 +46,7 @@ class ScoringService:
             notes["detected_errors"] = f"{len(error_anomalies)} anomalie(s) de type erreur."
 
         total = round(completeness + uniqueness + validity + coherence + outliers, 2)
+        invalid, checked, _ = self.validity_counts(anomalies)
         return ScoreBreakdown(
             completeness=round(completeness, 2),
             uniqueness=round(uniqueness, 2),
@@ -55,7 +56,29 @@ class ScoringService:
             total=min(100.0, total),
             weights=weights,
             notes=notes,
+            validity_cells={"invalid": invalid, "checked": checked} if validity_active else None,
         )
+
+    @staticmethod
+    def validity_counts(anomalies: list[DetectedAnomaly]) -> tuple[int, int, list[str]]:
+        """(cellules invalides, cellules contrôlées, contrôles actifs) de la dimension validité.
+
+        Domaines SPSS (si dictionnaire) + formats (balises HTML, dates invalides).
+        """
+        summary = next((a for a in anomalies if a.category == "validity_summary"), None)
+        fmt = next((a for a in anomalies if a.category == "format_summary"), None)
+        checked = 0
+        invalid = 0
+        parts: list[str] = []
+        if summary is not None and (summary.extra or {}).get("validity_active"):
+            checked += int((summary.extra or {}).get("checked_cells") or 0)
+            invalid += int((summary.extra or {}).get("invalid_cells") or 0)
+            parts.append("domaines SPSS")
+        if fmt is not None and int((fmt.extra or {}).get("checked_cells") or 0) > 0:
+            checked += int((fmt.extra or {}).get("checked_cells") or 0)
+            invalid += int((fmt.extra or {}).get("invalid_cells") or 0)
+            parts.append("balises HTML et dates")
+        return invalid, checked, parts
 
     @staticmethod
     def _score_completeness(profile: DatasetProfile, weight: float) -> float:
@@ -79,19 +102,7 @@ class ScoringService:
         weight: float,
     ) -> tuple[float, str, bool]:
         """Validité = domaines SPSS (si dictionnaire) + formats (balises HTML, dates invalides)."""
-        summary = next((a for a in anomalies if a.category == "validity_summary"), None)
-        fmt = next((a for a in anomalies if a.category == "format_summary"), None)
-        checked = 0
-        invalid = 0
-        parts: list[str] = []
-        if summary is not None and (summary.extra or {}).get("validity_active"):
-            checked += int((summary.extra or {}).get("checked_cells") or 0)
-            invalid += int((summary.extra or {}).get("invalid_cells") or 0)
-            parts.append("domaines SPSS")
-        if fmt is not None and int((fmt.extra or {}).get("checked_cells") or 0) > 0:
-            checked += int((fmt.extra or {}).get("checked_cells") or 0)
-            invalid += int((fmt.extra or {}).get("invalid_cells") or 0)
-            parts.append("balises HTML et dates")
+        invalid, checked, parts = ScoringService.validity_counts(anomalies)
         if not parts:
             return (
                 weight,
@@ -109,6 +120,9 @@ class ScoringService:
         profile: DatasetProfile,
         weight: float,
     ) -> tuple[float, str, bool]:
+        # Amélioration future (non appliquée) : 4 points par règle enfreinte saturent vite la dimension
+        # (5 règles = 0/20), si bien que corriger quelques incohérences ne change pas le score.
+        # Piste : pénalité proportionnelle à la part des lignes concernées, avec un plafond.
         _ = profile
         summary = next((a for a in anomalies if a.category == "coherence_summary"), None)
         if summary is None:

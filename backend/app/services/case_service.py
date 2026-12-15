@@ -1002,6 +1002,7 @@ class CaseService:
 
         anomalies = self._anomalies(analysis.id)
         states = self.states(analysis, anomalies)
+        deleted = self.working.effective(analysis)[1]
         human: dict[str, int] = {}
         handled: dict[tuple[str, str | None], int] = {}
         for a in anomalies:
@@ -1010,7 +1011,8 @@ class CaseService:
             st = states[a.id].status
             if st in HUMAN_CLOSED:
                 human[a.category] = human.get(a.category, 0) + 1
-            if st in RESOLVED:
+            # Lignes supprimées : comptées une seule fois, par deleted_outliers ci-dessous.
+            if st in RESOLVED and a.row_index not in deleted:
                 handled[(a.category, a.column_name)] = handled.get((a.category, a.column_name), 0) + 1
         for det in detected:
             if det.category == "coherence_summary":
@@ -1032,7 +1034,10 @@ class CaseService:
             extra = _extra(a)
             if a.category != "outlier_summary":
                 extra["invalid_count"] = max(
-                    0, int(extra.get("invalid_count") or 0) - handled.get((a.category, a.column_name), 0)
+                    0,
+                    int(extra.get("invalid_count") or 0)
+                    - handled.get((a.category, a.column_name), 0)
+                    - self.deleted_outliers(analysis, a, deleted),
                 )
             detected.append(
                 DetectedAnomaly(
@@ -1151,6 +1156,31 @@ class CaseService:
             "by_category": sorted(by_category.values(), key=lambda x: x["label"]),
             "has_changes": has_changes,
         }
+
+    def deleted_outliers(self, analysis: Analysis, card: Anomaly, deleted: frozenset[int]) -> int:
+        """Atypiques d'une carte (IQR d'une colonne, Isolation Forest) situés dans des lignes supprimées.
+
+        Mêmes règles que la détection initiale, sans la relancer :
+        - Isolation Forest : la carte garde toutes ses lignes signalées (all_row_indices) ;
+        - IQR : la carte ne garde que 50 lignes ; on compte donc les valeurs des lignes supprimées
+          hors des bornes enregistrées (bornes déjà ramenées à l'échelle des valeurs, y compris log).
+        """
+        if not deleted or card.row_index is not None:
+            return 0
+        extra = _extra(card)
+        if card.category == "outlier_iforest":
+            return len({int(i) for i in extra.get("all_row_indices") or []} & set(deleted))
+        if card.category != "outlier_iqr" or not card.column_name:
+            return 0
+        low, high = extra.get("low"), extra.get("high")
+        base = cached_working_frame(self.working.files, Path(analysis.working_path))
+        if low is None or high is None or card.column_name not in base.columns:
+            return 0
+        rows = sorted(i for i in deleted if 0 <= i < len(base))
+        values = pd.to_numeric(base[card.column_name].iloc[rows], errors="coerce")
+        if extra.get("scale") == "log":
+            values = values.where(values > 0)  # la détection n'a porté que sur les valeurs positives
+        return int((values.notna() & ((values < float(low)) | (values > float(high)))).sum())
 
     def _true_duplicate_totals(
         self,
@@ -1291,7 +1321,7 @@ class CaseService:
             else:
                 total = present(category, column, card)
                 if category in {"outlier_iqr", "outlier_iforest"}:
-                    total -= g["handled"]
+                    total -= g["handled"] + self.deleted_outliers(analysis, card, deleted)
                 else:
                     total -= g["accepted"]
                 # Doublons : on compte les lignes en trop (les deux lignes d'une paire ont une carte).

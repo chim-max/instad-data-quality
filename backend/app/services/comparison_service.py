@@ -35,6 +35,8 @@ from app.services.case_service import (
     canon,
     category_label,
 )
+from app.services.anomaly_service import DetectedAnomaly
+from app.services.scoring_service import ScoringService
 from app.services.working_copy_service import cached_working_frame
 
 logger = logging.getLogger(__name__)
@@ -69,6 +71,11 @@ STATUS_TEXT = {
 
 def _round(value: float | None) -> float | None:
     return None if value is None else round(float(value), 1)
+
+
+def _round2(value: float | None) -> float | None:
+    """Contributions au score : 2 décimales, comme le calcul (le total garde 1 décimale)."""
+    return None if value is None else round(float(value), 2)
 
 
 class ComparisonService:
@@ -255,8 +262,13 @@ class ComparisonService:
         counts = self.cases.case_counts(anomalies, states)
         cells = self.changed_cells(analysis, df, deleted)
 
-        dims_before = {k: _round(score_before.get(k)) for k, _ in SCORE_DIMENSIONS}
-        dims_after = {k: _round((after["score"] or {}).get(k)) for k, _ in SCORE_DIMENSIONS}
+        dims_before = {k: _round2(score_before.get(k)) for k, _ in SCORE_DIMENSIONS}
+        dims_after = {k: _round2((after["score"] or {}).get(k)) for k, _ in SCORE_DIMENSIONS}
+        weights = (after["score"] or {}).get("weights") or score_before.get("weights") or {}
+        # Cellules invalides de la dimension validité (initial : cartes de synthèse enregistrées).
+        initial_cells = self._initial_validity_cells(anomalies)
+        validity_before = score_before.get("validity_cells") or initial_cells
+        validity_after = (after["score"] or {}).get("validity_cells") or initial_cells
         return {
             "analysis_id": analysis.id,
             "original_filename": analysis.original_filename,
@@ -285,9 +297,16 @@ class ComparisonService:
                 },
             },
             "score_dimensions": [
-                {"key": k, "label": label, "before": dims_before[k], "after": dims_after[k]}
+                {
+                    "key": k,
+                    "label": label,
+                    "weight": weights.get(k),
+                    "before": dims_before[k],
+                    "after": dims_after[k],
+                }
                 for k, label in SCORE_DIMENSIONS
             ],
+            "validity_cells": {"before": validity_before, "after": validity_after},
             "by_type": by_type,
             "changes": {
                 "cases": counts,
@@ -302,6 +321,23 @@ class ComparisonService:
                 "items": cells[cells_offset : cells_offset + cells_limit],
             },
         }
+
+    @staticmethod
+    def _initial_validity_cells(anomalies: list[Anomaly]) -> dict[str, int] | None:
+        """Cellules contrôlées / invalides du premier score, lues sur les cartes de synthèse enregistrées."""
+        cards = [
+            DetectedAnomaly(
+                category=a.category,
+                severity=a.severity,  # type: ignore[arg-type]
+                explanation=a.explanation,
+                column_name=a.column_name,
+                extra=json.loads(a.extra_json) if a.extra_json else {},
+            )
+            for a in anomalies
+            if a.row_index is None and a.category in {"validity_summary", "format_summary"}
+        ]
+        invalid, checked, parts = ScoringService.validity_counts(cards)
+        return {"invalid": invalid, "checked": checked} if parts else None
 
     # ============================================================ rapport (CSV)
     def report_csv(self, analysis: Analysis) -> bytes:
@@ -338,7 +374,7 @@ class ComparisonService:
             rows.append([label, b, a, diff])
         for dim in data["score_dimensions"]:
             b, a = dim["before"], dim["after"]
-            diff = round(a - b, 1) if a is not None and b is not None else ""
+            diff = round(a - b, 2) if a is not None and b is not None else ""
             rows.append([f"Score — {dim['label']}", b, a, diff])
         rows += [[], ["B. Par type d'anomalie", "Avant", "Après", "Différence"]]
         rows += [[t["label"], t["before"], t["after"], t["difference"]] for t in data["by_type"]]

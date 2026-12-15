@@ -622,7 +622,19 @@ export interface Comparison {
   live: boolean;
   outlier_note: string;
   summary: { before: ComparisonSide; after: ComparisonSide };
-  score_dimensions: { key: string; label: string; before: number | null; after: number | null }[];
+  score_dimensions: {
+    key: string;
+    label: string;
+    /** Points maximum de la dimension (ex. 20 pour la validité). */
+    weight?: number | null;
+    before: number | null;
+    after: number | null;
+  }[];
+  /** Cellules contrôlées / invalides de la dimension validité (null : contrôle inactif). */
+  validity_cells?: {
+    before: { invalid: number; checked: number } | null;
+    after: { invalid: number; checked: number } | null;
+  };
   by_type: { category: string; label: string; before: number; after: number; difference: number }[];
   changes: { cases: CaseCounts; cells_corrected: number; rows_removed: number; duplicates_removed: number };
   changed_cells: { total: number; offset: number; limit: number; items: ChangedCell[] };
