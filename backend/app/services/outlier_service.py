@@ -45,7 +45,7 @@ class OutlierService:
         self,
         max_detail_rows: int = 12,
         max_columns_iqr: int = 8,
-        max_if_rows: int = 4000,
+        max_if_rows: int = 10_000,
         max_if_features: int = 8,
         n_estimators: int = 100,
         seeds: tuple[int, ...] = (42, 7, 123),
@@ -163,7 +163,10 @@ class OutlierService:
             # aberrante ne déclenche pas à elle seule l'échelle logarithmique.
             core = clean.clip(clean.quantile(0.01), clean.quantile(0.99))
             core_skew = float(core.skew()) if n > 2 else 0.0
-            use_log = bool(core_skew > 0.8 and clean.min() > 0)
+            use_log = False
+            if core_skew > 0.8 and clean.min() > 0:
+                core_log_skew = float(np.log(core).skew())
+                use_log = abs(core_log_skew) < 0.5 * abs(core_skew)
             work = np.log(series.where(series > 0)) if use_log else series
             work_clean = work.dropna()
             if len(work_clean) > 20_000:
@@ -343,11 +346,14 @@ class OutlierService:
             return []
 
         usable = cols[: self.max_if_features]
-        work = df
-        sampled = False
-        if len(df) > self.max_if_rows:
-            work = df.sample(n=self.max_if_rows, random_state=42)
-            sampled = True
+        work = df  # TOUTES les lignes sont notées ; seul l'apprentissage est échantillonné
+        sampled = len(df) > self.max_if_rows
+        if sampled:
+            fit_pos = np.sort(
+                np.random.default_rng(42).choice(len(df), size=self.max_if_rows, replace=False)
+            )
+        else:
+            fit_pos = np.arange(len(df))
 
         frame = work[usable].apply(pd.to_numeric, errors="coerce")
         usable = [c for c in usable if int(frame[c].notna().sum()) >= 10]
@@ -381,8 +387,8 @@ class OutlierService:
                 contamination="auto",
                 random_state=s,
                 n_jobs=1,
-                max_samples=min(256, len(matrix)),
-            ).fit(matrix)
+                max_samples=min(256, len(fit_pos)),
+            ).fit(matrix[fit_pos])
             for s in self.seeds
         ]
 
@@ -406,7 +412,12 @@ class OutlierService:
         index_labels = list(work.index)
         outlier_idx = [int(index_labels[i]) for i in flagged]
         both_rows = [i for i in outlier_idx if iqr_rows and i in iqr_rows]
-        sample_note = f" (échantillon {len(work)}/{len(df)} lignes)" if sampled else ""
+        sample_note = (
+            f" (modèle appris sur un échantillon de {len(fit_pos)} lignes ; "
+            f"les {len(df)} lignes sont toutes évaluées)"
+            if sampled
+            else ""
+        )
         log_note = f" Variables très asymétriques passées en log : {', '.join(logged)}." if logged else ""
 
         results = [
@@ -432,7 +443,7 @@ class OutlierService:
                     "all_row_indices": outlier_idx,
                     "confirmed_by_iqr": both_rows[:50],
                     "sampled": sampled,
-                    "sample_size": len(work),
+                    "sample_size": int(len(fit_pos)),
                     "score_threshold": float(thr),
                     "score_median": s_med,
                     "n_models": len(self.seeds),
