@@ -251,6 +251,48 @@ def test_batch_decisions_persist_and_are_all_or_nothing(client, sample_csv):
     assert client.post(f"{base}/decisions/batch", json={"decisions": []}).status_code == 422
 
 
+def test_batch_undo_reopens_the_whole_batch(client, sample_csv):
+    """Ignorer toute une catégorie (carte « colonne entière » + cellules) puis annuler le lot."""
+    analysis = _create(client, sample_csv)
+    base = f"/api/v1/analyses/{analysis['id']}"
+    missing = [a for a in analysis["anomalies"] if a["category"] == "missing"]
+    cards = [a for a in missing if a["row_index"] is None]
+    cells = [a for a in missing if a["row_index"] is not None]
+    assert cards and cells
+    before = client.get(f"{base}/changes").json()["cases"]
+
+    response = client.post(
+        f"{base}/decisions/batch",
+        json={"decisions": [
+            *({"anomaly_id": c["id"], "decision": "ignore", "apply_to_column": True} for c in cards),
+            *({"anomaly_id": c["id"], "decision": "ignore"} for c in cells),
+        ]},
+    )
+    assert response.status_code == 201, response.text
+    action_ids = response.json()["action_ids"]
+    assert action_ids
+    statuses = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
+    assert {statuses[a["id"]] for a in missing} == {"ignored"}
+    after = client.get(f"{base}/changes").json()
+    assert after["cases"]["pending"] < before["pending"]
+    assert not [r for r in after["remaining"] if r["category"] == "missing"]
+
+    undone = client.post(f"{base}/decisions/batch/undo", json={"action_ids": action_ids})
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["reopened"] >= len(missing)
+    statuses = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
+    assert {statuses[a["id"]] for a in missing} == {"pending"}
+    assert client.get(f"{base}/changes").json()["cases"] == before
+
+    # Deuxième annulation : plus rien d'actif dans ce lot.
+    again = client.post(f"{base}/decisions/batch/undo", json={"action_ids": action_ids})
+    assert again.status_code == 400
+    # Les actions d'une autre analyse ne sont jamais touchées.
+    other = _create(client, sample_csv)
+    foreign = client.post(f"/api/v1/analyses/{other['id']}/decisions/batch/undo", json={"action_ids": action_ids})
+    assert foreign.status_code == 400
+
+
 def test_remove_duplicates_resolves_every_duplicate_anomaly(client, sample_csv):
     analysis = _create(client, sample_csv)
     base = f"/api/v1/analyses/{analysis['id']}"

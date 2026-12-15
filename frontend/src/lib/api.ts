@@ -457,11 +457,24 @@ export async function getScore(id: string): Promise<{ initial: ScoreBreakdown | 
 export async function createDecisions(
   analysisId: string,
   decisions: DecisionInput[],
-): Promise<{ recorded: number; message: string }> {
+): Promise<{ recorded: number; action_ids: string[]; message: string }> {
   const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions/batch`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ decisions }),
+  });
+  return handle(res);
+}
+
+/** « Annuler la décision » d'un lot entier (actions renvoyées par `createDecisions`). */
+export async function undoDecisionBatch(
+  analysisId: string,
+  actionIds: string[],
+): Promise<{ reopened: number; message: string }> {
+  const res = await fetch(`${API_URL}/analyses/${analysisId}/decisions/batch/undo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action_ids: actionIds }),
   });
   return handle(res);
 }

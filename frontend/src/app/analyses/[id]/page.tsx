@@ -50,11 +50,14 @@ import {
   STATUS_LABEL,
   STATUS_TONE,
   StatusFilter,
+  StatusGroup,
   caseHasOpenError,
   isOpen,
   matchesStatusFilter,
   openCaseSiblings,
+  statusGroupOf,
 } from "@/lib/caseStatus";
+import { isJudgmentCategory } from "@/lib/decisionKinds";
 import { notifyDecisionsChanged, useDecisionsSync } from "@/lib/decisionSync";
 import { actionLabel, explainAnomaly } from "@/lib/anomalyExplain";
 
@@ -124,7 +127,11 @@ export default function AnalysisDetailPage() {
   useEffect(() => {
     if (!id) return;
     getAnomalies(id)
-      .then(setAllAnomalies)
+      .then((all) => {
+        setAllAnomalies(all);
+        // Liste F complète (catégories de jugement) : la liste du détail est plafonnée côté serveur.
+        setAnomalies(capForList(all));
+      })
       .catch(() => undefined);
     getScore(id)
       .then((s) => setCurrentScore(s.current))
@@ -227,7 +234,8 @@ export default function AnalysisDetailPage() {
     Promise.all([getAnalysis(id), checkIntegrity(id)])
       .then(([detail, integrity]) => {
         setAnalysis(detail);
-        setAnomalies(detail.anomalies);
+        // Ne remplace pas la liste complète si elle est déjà arrivée.
+        setAnomalies((current) => (current.length > 0 ? current : capForList(detail.anomalies)));
         setIntegrityOk(integrity.original_preserved);
       })
       .catch((err: Error) => setError(err.message));
@@ -254,6 +262,38 @@ export default function AnalysisDetailPage() {
       total: changes ? changes.cases.total : list.length,
     };
   }, [allAnomalies, analysis, changes]);
+
+  /**
+   * Compteurs de la liste F (catégories de jugement), par cas comme côté serveur : un cas dont
+   * une anomalie est encore ouverte reste « en attente ». Les cas décidés n'y sont plus comptés.
+   */
+  const listCounts = useMemo(() => {
+    const order: StatusGroup[] = ["pending", "ignored", "rejected", "resolved"];
+    const cases = new Map<string, Set<StatusGroup>>();
+    for (const a of allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? [])) {
+      if (!isJudgmentCategory(a.category)) continue;
+      const group = statusGroupOf(statusById.get(a.id) ?? a.status ?? "pending");
+      if (!group) continue;
+      const key = a.case_id ?? `card:${a.id}`;
+      if (!cases.has(key)) cases.set(key, new Set());
+      cases.get(key)?.add(group);
+    }
+    const counts: Record<StatusFilter, number> = { pending: 0, resolved: 0, rejected: 0, ignored: 0, all: cases.size };
+    for (const groups of cases.values()) {
+      const top = order.find((g) => groups.has(g));
+      if (top) counts[top] += 1;
+    }
+    return counts;
+  }, [allAnomalies, analysis, statusById]);
+
+  /** « Décider dans la liste F » (section E) : filtre la liste sur la catégorie et y défile. */
+  function openInList(cat: string) {
+    setCategory(cat);
+    setStatusFilter("pending");
+    setSeverity("all");
+    setSearch("");
+    document.getElementById("section-f")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   function openValidate(anomalyId: string) {
     const anomaly = anomalies.find((a) => a.id === anomalyId);
@@ -385,6 +425,7 @@ export default function AnalysisDetailPage() {
   const visibleAnomalies = useMemo(() => {
     const term = search.trim().toLowerCase();
     return anomalies.filter((a) => {
+      if (!isJudgmentCategory(a.category)) return false; // évidentes : décidées dans E
       if (!matchesStatusFilter(statusById.get(a.id) ?? a.status ?? "pending", statusFilter)) return false;
       if (severity !== "all" && a.severity !== severity) return false;
       if (!term) return true;
@@ -695,6 +736,7 @@ export default function AnalysisDetailPage() {
             flashRow={flashRow}
             dataVersion={dataVersion}
             onChanged={refreshAndNotify}
+            onOpenInList={openInList}
             remaining={changes ? changes.remaining_total : null}
           />
 
@@ -704,8 +746,12 @@ export default function AnalysisDetailPage() {
               <div className="flex flex-col gap-1">
                 <h2 className="text-headline text-primary">F. Liste des anomalies</h2>
                 <p className="text-body tabular-nums text-on-surface-variant">
-                  {visibleAnomalies.length} anomalie(s) affichée(s)
-                  {changes ? ` · ${changes.cases.pending.toLocaleString("fr-FR")} cas en attente` : ""}
+                  {visibleAnomalies.length} anomalie(s) affichée(s) · {listCounts.pending.toLocaleString("fr-FR")} cas à
+                  juger en attente
+                </p>
+                <p className="text-body-sm text-on-surface-variant">
+                  Atypiques, incohérences et autres cas à juger. Doublons, valeurs manquantes, balises HTML et
+                  dates invalides se traitent en masse dans l’aperçu E.
                 </p>
               </div>
               <div className="w-full sm:w-64">
@@ -722,16 +768,13 @@ export default function AnalysisDetailPage() {
                   }}
                   className={`${selectClass} w-full`}
                 >
-                  <option value="">Toutes catégories</option>
-                  <option value="missing">Valeurs manquantes</option>
-                  <option value="duplicate">Doublons</option>
-                  <option value="duplicate_id">Identifiants dupliqués</option>
-                  <option value="invalid_domain">Hors domaine (codes)</option>
-                  <option value="incoherence">Incohérence</option>
+                  <option value="">Toutes catégories à juger</option>
                   <option value="outlier_iqr">Atypique IQR</option>
                   <option value="outlier_iforest">Atypique Isolation Forest</option>
-                  <option value="html_tags">Balises HTML</option>
-                  <option value="invalid_date">Dates invalides</option>
+                  <option value="incoherence">Incohérence</option>
+                  <option value="duplicate_id">Identifiants dupliqués</option>
+                  <option value="invalid_domain">Hors domaine (codes)</option>
+                  <option value="rule_violation">Règles métier</option>
                 </select>
               </div>
             </div>
@@ -759,12 +802,11 @@ export default function AnalysisDetailPage() {
                   aria-label="Filtrer par statut"
                 >
                   {STATUS_FILTERS.map((opt) => {
-                    // Mêmes compteurs (par cas) que la page Validation.
-                    const count = changes ? (opt.value === "all" ? changes.cases.total : changes.cases[opt.value]) : null;
+                    // Compteurs par cas (même règle que la page Validation), limités aux cas à juger.
+                    const count = listCounts[opt.value];
                     return (
                       <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                        {count != null ? ` (${count.toLocaleString("fr-FR")})` : ""}
+                        {opt.label} ({count.toLocaleString("fr-FR")})
                       </option>
                     );
                   })}
@@ -1217,11 +1259,13 @@ export default function AnalysisDetailPage() {
  * Même plafond que le serveur pour la liste F sans filtre : synthèses + 200 anomalies de ligne.
  * Au-delà, le rendu de centaines de cartes bloque la page plusieurs secondes (gros fichiers) ;
  * le menu « catégorie » donne accès à la liste complète d'une catégorie.
+ * La liste F ne contient que les catégories de jugement (les évidentes se décident dans E).
  */
 function capForList(list: Anomaly[]): Anomaly[] {
-  const summaries = list.filter((a) => a.row_index == null);
-  const rows = list.filter((a) => a.row_index != null);
-  return rows.length > 200 ? [...summaries, ...rows.slice(0, 200)] : list;
+  const judged = list.filter((a) => isJudgmentCategory(a.category));
+  const summaries = judged.filter((a) => a.row_index == null);
+  const rows = judged.filter((a) => a.row_index != null);
+  return rows.length > 200 ? [...summaries, ...rows.slice(0, 200)] : judged;
 }
 
 /** « ligne N · colonne = valeur » pour le titre de la fenêtre de rejet. */

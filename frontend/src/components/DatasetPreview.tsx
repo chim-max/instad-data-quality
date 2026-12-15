@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
-import { ChecklistItem, JustificationDialog } from "@/components/JustificationDialog";
+import { JustificationDialog } from "@/components/JustificationDialog";
 import { Badge, SectionCard, Spinner, categoryLabel, selectClass } from "@/components/ui";
+import { explainAnomaly } from "@/lib/anomalyExplain";
 import {
   ROW_GROUP_ORDER,
   RowGroup,
@@ -15,6 +16,7 @@ import {
   rowGroupOf,
   statusOf,
 } from "@/lib/caseStatus";
+import { isObviousCategory } from "@/lib/decisionKinds";
 import {
   Anomaly,
   DatasetRow,
@@ -27,6 +29,7 @@ import {
   getRows,
   removeDuplicates,
   undoDecision,
+  undoDecisionBatch,
   undoRemoveDuplicates,
   workingCopyDownloadUrl,
 } from "@/lib/api";
@@ -81,26 +84,35 @@ const STATUS_STYLE: Record<
   },
 };
 
-type Decision = "approve" | "reject" | "ignore";
+/** Décisions possibles dans E (rejeter = jugement : se fait dans la liste F). */
+type Decision = "approve" | "ignore";
 const DECISION_LABEL: Record<Decision, string> = {
   approve: "validée(s)",
-  reject: "rejetée(s) (faux positif)",
   ignore: "ignorée(s)",
 };
+/** Libellés des actions groupées (catégories évidentes, sans justification). */
+const BULK_VERB: Record<Decision, string> = { approve: "Confirmer", ignore: "Ignorer" };
+/** Taille maximale d'un envoi groupé côté serveur. */
+const BATCH_SIZE = 500;
 
-/** Fenêtre de justification ouverte (une ligne ou une sélection). */
+/** Dernière action groupée : annulable en entier. */
+type LastBatch = { actionIds: string[]; label: string };
+
+/** Fenêtre de justification ouverte (une ligne : valider une valeur corrigée ou confirmée). */
 type DialogState = {
-  mode: "reject" | "validate" | "confirm";
+  mode: "validate" | "confirm";
   indices: number[];
   title: string;
   description?: string;
   warning?: string;
-  checklist?: ChecklistItem[];
-  /** Sélection multiple : cases génériques « à vérifier » / « erreurs certaines ». */
-  bulk?: boolean;
 };
-const BULK_VERIFY = "__to_verify__";
-const BULK_ERROR = "__error__";
+
+/** Nombre de cellules couvertes par une carte « colonne entière ». */
+function cardCells(card: Anomaly): number {
+  const extra = (card.extra ?? {}) as Record<string, unknown>;
+  const n = Number(extra.null_count ?? extra.invalid_count ?? 0);
+  return Number.isFinite(n) ? n : 0;
+}
 
 /** Boutons-icônes de la colonne « Actions » (32 px). */
 const ICON_BTN =
@@ -110,7 +122,6 @@ const ICON_BTN =
 const SMALL_BTN =
   "inline-flex h-8 items-center justify-center gap-1 rounded-btn px-2.5 text-label-sm transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50";
 const smallPrimary = `${SMALL_BTN} bg-primary text-on-primary hover:opacity-90`;
-const smallDanger = `${SMALL_BTN} border border-danger/30 bg-danger-container text-on-danger-container hover:opacity-90`;
 const smallSecondary = `${SMALL_BTN} border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container`;
 /** Boutons sous le tableau (taille standard). */
 const MEDIUM_BTN = SMALL_BTN.replace("h-8", "h-10").replace("px-2.5", "px-4").replace("text-label-sm", "text-label");
@@ -149,7 +160,6 @@ function caseReps(list: Anomaly[]): Anomaly[] {
   }
   return [...byCase.values()];
 }
-const severityText = (s: string) => (s === "error" ? "erreur certaine" : "à vérifier");
 const draftKey = (row: number, col: string) => `${row}|${col}`;
 
 /** Indices de lignes visés par une anomalie (groupe complet pour un doublon). */
@@ -173,6 +183,7 @@ export function DatasetPreview({
   flashRow,
   dataVersion,
   onChanged,
+  onOpenInList,
   remaining = null,
 }: {
   analysisId: string;
@@ -186,6 +197,8 @@ export function DatasetPreview({
   dataVersion: number;
   /** À appeler après une décision ou une correction (recharge statuts et compteurs). */
   onChanged: () => Promise<void> | void;
+  /** Catégorie de jugement : ouvre la liste F filtrée sur cette catégorie. */
+  onOpenInList?: (category: string) => void;
   /**
    * Problèmes encore présents dans la copie de travail (null = pas encore connu).
    * Le fichier corrigé n'est proposé que lorsqu'il n'en reste plus aucun.
@@ -208,9 +221,15 @@ export function DatasetPreview({
   const [busy, setBusy] = useState<boolean | "dedupe">(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  /** « Tout sélectionner » : toute la catégorie (cartes « colonne entière » comprises). */
+  const [wholeCategory, setWholeCategory] = useState(false);
+  const [lastBatch, setLastBatch] = useState<LastBatch | null>(null);
 
   const dupMode = selected === DUPLICATE;
   const highlightOn = selected !== "";
+  // Évidente : action groupée ici. Jugement : décision dans la liste F. « Toutes » : lecture seule.
+  const obviousMode = highlightOn && selected !== ALL && !dupMode && isObviousCategory(selected);
+  const judgmentMode = highlightOn && selected !== ALL && !dupMode && !obviousMode;
 
   // Aperçu à jour : premières lignes de la copie de travail corrigée.
   useEffect(() => {
@@ -342,28 +361,65 @@ export function DatasetPreview({
     return baseRows;
   }, [dupMode, dups, onlyAffected, highlightOn, fetched, baseRows]);
 
-  // Lignes affichées sur lesquelles une action est possible (au moins une anomalie en attente).
+  // Lignes affichées sur lesquelles une action est possible (catégorie évidente, anomalie en attente).
   const actionable = useMemo(() => {
     const list: number[] = [];
-    if (!highlightOn || dupMode) return list;
+    if (!obviousMode) return list;
     for (const row of rows) {
       const mark = marks.get(row.row_index);
       if (mark && pendingOf(mark).length > 0) list.push(row.row_index);
     }
     return list;
-  }, [rows, marks, highlightOn, dupMode]);
+  }, [rows, marks, obviousMode]);
   // La sélection ne garde que les lignes encore affichées et en attente.
   const selection = useMemo(() => actionable.filter((i) => picked.has(i)), [actionable, picked]);
-  const allPicked = actionable.length > 0 && selection.length === actionable.length;
+
+  /**
+   * Toute la catégorie évidente sélectionnée : cartes « colonne entière » encore ouvertes et cas
+   * de cellule ouverts. Les cartes couvrent toutes les cellules de la colonne (les cas de cellule
+   * n'en listent qu'un échantillon) : sans elles, « tout ignorer » laisserait des problèmes ouverts.
+   */
+  const scope = useMemo(() => {
+    if (!highlightOn || selected === ALL) return null;
+    const items = anomalies.filter((a) => a.category === selected);
+    const cards = items.filter((a) => a.row_index == null && a.column_name && isOpen(statusOf(a)));
+    const cells = caseReps(items.filter((a) => a.row_index != null && isOpen(statusOf(a))));
+    const perColumn = new Map<string, number>();
+    for (const a of cells) perColumn.set(a.column_name ?? "*", (perColumn.get(a.column_name ?? "*") ?? 0) + 1);
+    let total = 0;
+    const covered = new Set<string>();
+    for (const card of cards) {
+      const col = card.column_name as string;
+      total += Math.max(cardCells(card), perColumn.get(col) ?? 0);
+      covered.add(col);
+    }
+    for (const [col, n] of perColumn) if (!covered.has(col)) total += n;
+    // Exemple pour le panneau d'explication : la carte de synthèse de la catégorie si elle existe.
+    const example = items.find((a) => a.row_index == null) ?? items[0] ?? null;
+    return { cards, cells, total, example };
+  }, [anomalies, highlightOn, selected]);
+  const allPicked = obviousMode && wholeCategory && (scope?.total ?? 0) > 0;
 
   function changeSelection(value: string) {
     setSelected(value);
     setPicked(new Set());
+    setWholeCategory(false);
     setNotice(null);
     setActionError(null);
   }
 
+  function toggleAll() {
+    if (allPicked) {
+      setWholeCategory(false);
+      setPicked(new Set());
+    } else {
+      setWholeCategory(true);
+      setPicked(new Set(actionable));
+    }
+  }
+
   function togglePick(idx: number) {
+    setWholeCategory(false); // choix ligne par ligne : on quitte « toute la catégorie »
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(idx)) next.delete(idx);
@@ -398,12 +454,7 @@ export function DatasetPreview({
    * Enregistre une décision pour chaque cas ouvert des lignes données (un seul appel, une décision
    * par cellule : le serveur l'applique aux autres détecteurs du cas selon les règles).
    */
-  async function submit(
-    indices: number[],
-    decision: Decision,
-    comment?: string,
-    alsoApply?: (rep: Anomaly) => string[] | undefined,
-  ): Promise<boolean> {
+  async function submit(indices: number[], decision: Decision, comment?: string): Promise<boolean> {
     const inputs: DecisionInput[] = [];
     let done = 0;
     let skipped = 0;
@@ -423,7 +474,6 @@ export function DatasetPreview({
           corrected_value: decision === "approve" && value ? value : undefined,
           decided_by: "agent_humain",
           apply_to_column: false,
-          also_apply: decision === "reject" && alsoApply ? alsoApply(a) : undefined,
         });
       }
       done += 1;
@@ -437,6 +487,7 @@ export function DatasetPreview({
     setBusy(true);
     try {
       await createDecisions(analysisId, inputs);
+      setLastBatch(null); // décision sur une ligne : annulable depuis la ligne elle-même
       const finished = new Set(indices);
       setDrafts((prev) => {
         const next = { ...prev };
@@ -470,27 +521,6 @@ export function DatasetPreview({
     return `ligne ${idx + 1} · ${col} = ${value == null ? "manquant" : String(value)}`;
   }
 
-  /** Autres détecteurs encore ouverts des cas d'une ligne, hors ceux déjà décidés directement. */
-  function siblingChecklist(idx: number): ChecklistItem[] {
-    const mark = marks.get(idx);
-    if (!mark) return [];
-    const reps = caseReps(pendingOf(mark));
-    const direct = new Set(reps.map((a) => a.id));
-    const items = new Map<string, ChecklistItem>();
-    for (const rep of reps) {
-      for (const d of openCaseSiblings(rep)) {
-        if (direct.has(d.anomaly_id) || items.has(d.anomaly_id)) continue;
-        items.set(d.anomaly_id, {
-          id: d.anomaly_id,
-          label: `${categoryLabel(d.category)} (${severityText(d.severity)})${rep.column_name ? ` — ${rep.column_name}` : ""}`,
-          // Coché par défaut pour « à vérifier », décoché pour une erreur certaine.
-          checked: d.severity !== "error",
-        });
-      }
-    }
-    return [...items.values()];
-  }
-
   /** Erreurs certaines encore ouvertes des cas d'une ligne (confirmer sans changement). */
   function openErrorsOf(idx: number): string[] {
     const mark = marks.get(idx);
@@ -505,27 +535,89 @@ export function DatasetPreview({
     return [...labels];
   }
 
-  function openReject(indices: number[]) {
-    setDialogError(null);
-    const single = indices.length === 1;
-    const checklist = single ? siblingChecklist(indices[0]) : [];
-    const hasSiblings = !single && indices.some((i) => siblingChecklist(i).length > 0);
-    setDialog({
-      mode: "reject",
-      indices,
-      title: single ? `Rejeter l’anomalie — ${rowLabel(indices[0])}` : `Rejeter ${indices.length} lignes sélectionnées`,
-      description:
-        "Rejeter signifie que ce n’est pas une erreur (faux positif). La justification est conservée dans le journal.",
-      checklist: single
-        ? checklist
-        : hasSiblings
-          ? [
-              { id: BULK_VERIFY, label: "Autres détecteurs « à vérifier » des mêmes cellules", checked: true },
-              { id: BULK_ERROR, label: "Autres erreurs certaines des mêmes cellules", checked: false },
-            ]
-          : [],
-      bulk: !single,
-    });
+  /**
+   * Action groupée sur une catégorie évidente (Confirmer / Ignorer), sans justification à saisir :
+   * le journal reçoit une justification automatique « décision groupée ». Confirmation avec le
+   * nombre de cellules avant l'envoi ; le lot entier reste annulable (« Annuler la décision »).
+   */
+  async function bulk(decision: Decision) {
+    if (!scope) return;
+    const label = categoryLabel(selected);
+    const auto = `Décision groupée (aperçu E) : ${BULK_VERB[decision].toLowerCase()} — ${label}.`;
+    const inputs: DecisionInput[] = [];
+    const reps = wholeCategory
+      ? scope.cells
+      : caseReps(selection.flatMap((idx) => {
+          const mark = marks.get(idx);
+          return mark ? pendingOf(mark) : [];
+        }));
+    if (wholeCategory) {
+      // Cartes d'abord : la décision couvre toute la colonne ; le serveur saute ensuite les cellules déjà décidées.
+      for (const card of scope.cards) {
+        inputs.push({ anomaly_id: card.id, decision, comment: auto, decided_by: "agent_humain", apply_to_column: true });
+      }
+    }
+    for (const a of reps) {
+      const value = decision === "approve" && a.row_index != null && a.column_name ? draftOf(a.row_index, a.column_name) : "";
+      inputs.push({
+        anomaly_id: a.id,
+        decision,
+        comment: auto,
+        corrected_value: value || undefined,
+        decided_by: "agent_humain",
+        apply_to_column: false,
+      });
+    }
+    if (inputs.length === 0) return;
+    const count = wholeCategory ? scope.total : reps.length;
+    const effect =
+      decision === "ignore"
+        ? "Elles resteront signalées comme « Ignoré » et ne compteront plus comme en attente."
+        : selected === "html_tags"
+          ? "Les balises HTML seront retirées des cellules concernées dans la copie de travail."
+          : "Les valeurs seront confirmées telles quelles (ou remplacées par la valeur saisie dans la cellule).";
+    const ok = window.confirm(
+      `${BULK_VERB[decision]} ${count.toLocaleString("fr-FR")} cellule(s) « ${label} » ?\n${effect}\n` +
+        "Le fichier original n’est pas modifié. Vous pourrez annuler toute l’action.",
+    );
+    if (!ok) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const actionIds: string[] = [];
+      for (let i = 0; i < inputs.length; i += BATCH_SIZE) {
+        const res = await createDecisions(analysisId, inputs.slice(i, i + BATCH_SIZE));
+        actionIds.push(...(res.action_ids ?? []));
+      }
+      const text = `${count.toLocaleString("fr-FR")} cellule(s) « ${label} » ${DECISION_LABEL[decision]}`;
+      setLastBatch({ actionIds, label: text });
+      setNotice(`${text}.`);
+      setPicked(new Set());
+      setWholeCategory(false);
+      await onChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Échec de la décision groupée.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Annule toute la dernière action groupée (une seule transaction côté serveur). */
+  async function undoBatch() {
+    if (!lastBatch) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await undoDecisionBatch(analysisId, lastBatch.actionIds);
+      setNotice(res.message);
+      setLastBatch(null);
+      await onChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Échec de l’annulation.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   /**
@@ -564,21 +656,9 @@ export function DatasetPreview({
     });
   }
 
-  async function confirmDialog(text: string, checkedIds: string[]) {
+  async function confirmDialog(text: string) {
     if (!dialog) return;
-    const checked = new Set(checkedIds);
-    let alsoApply: ((rep: Anomaly) => string[] | undefined) | undefined;
-    if (dialog.mode === "reject") {
-      alsoApply = (rep) =>
-        openCaseSiblings(rep)
-          .filter((d) =>
-            dialog.bulk
-              ? checked.has(d.severity === "error" ? BULK_ERROR : BULK_VERIFY)
-              : checked.has(d.anomaly_id),
-          )
-          .map((d) => d.anomaly_id);
-    }
-    const ok = await submit(dialog.indices, dialog.mode === "reject" ? "reject" : "approve", text, alsoApply);
+    const ok = await submit(dialog.indices, "approve", text);
     if (ok) setDialog(null);
   }
 
@@ -646,7 +726,12 @@ export function DatasetPreview({
   }
 
   const totalDupRows = dups ? dups.total_to_remove + dups.total_groups : 0;
-  const withActions = highlightOn && !dupMode;
+  const withActions = obviousMode;
+  const brief = (obviousMode || dupMode) && scope?.example ? explainAnomaly(scope.example) : null;
+  const pendingRows = useMemo(
+    () => [...marks.values()].filter((m) => pendingOf(m).length > 0).length,
+    [marks],
+  );
   const colCount = columns.length + (highlightOn ? 3 : 2) + (withActions ? 2 : 0);
   const busyAny = busy !== false;
 
@@ -687,6 +772,9 @@ export function DatasetPreview({
                 <span className="inline-flex items-center gap-2">
                   <span className="h-3 w-3 rounded-sm bg-danger" aria-hidden="true" />
                   Lignes concernées : <strong className="tabular-nums">{affected.length}</strong>
+                  <span className="text-on-surface-variant">
+                    · en attente : <strong className="tabular-nums text-on-surface">{pendingRows}</strong>
+                  </span>
                 </span>
               )}
               {!onlyAffected && !dupMode ? (
@@ -720,6 +808,51 @@ export function DatasetPreview({
         </div>
       ) : null}
 
+      {/* Catégorie évidente : pourquoi / comment / impact / action (textes de la liste F). */}
+      {brief ? (
+        <dl className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4" aria-label={`Explication — ${categoryLabel(selected)}`}>
+          {[
+            ["Pourquoi c’est un problème", brief.pourquoi],
+            ["Comment c’est détecté", brief.methode],
+            ["Impact", brief.impact],
+          ].map(([label, text]) => (
+            <div key={label} className="flex flex-col gap-1 rounded-tile border border-outline-variant bg-surface-low p-3">
+              <dt className="text-label-sm uppercase text-primary">{label}</dt>
+              <dd className="text-body-sm text-on-surface-variant">{text}</dd>
+            </div>
+          ))}
+          <div className="flex flex-col gap-1 rounded-tile border border-cta/40 bg-cta-soft p-3">
+            <dt className="text-label-sm uppercase text-on-cta-soft">Action recommandée</dt>
+            <dd className="text-body-sm text-on-cta-soft">{brief.action}</dd>
+          </div>
+        </dl>
+      ) : null}
+
+      {/* Catégorie de jugement : pas d'action groupée ici, décision une par une dans F. */}
+      {judgmentMode ? (
+        <div className="flex flex-col justify-between gap-3 rounded-tile border border-outline-variant bg-surface-lowest px-4 py-3 sm:flex-row sm:items-center">
+          <p className="flex items-start gap-2 text-body-sm text-on-surface">
+            <Icon name="info" className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span>
+              « {categoryLabel(selected)} » demande un jugement au cas par cas : pas de rejet ni d’ignorance en masse.
+              Décidez chaque cas dans la liste F (le rejet exige une justification).
+            </span>
+          </p>
+          {onOpenInList ? (
+            <button type="button" className={`${mediumSecondary} shrink-0`} onClick={() => onOpenInList(selected)}>
+              Décider dans la liste F
+              <Icon name="arrowRight" className="h-4 w-4" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {selected === ALL ? (
+        <p className="flex items-center gap-2 text-body-sm text-on-surface-variant">
+          <Icon name="info" className="h-4 w-4" />
+          Choisissez un type de problème dans « Mettre en évidence » pour agir sur les lignes.
+        </p>
+      ) : null}
+
       {(onlyAffected && highlightOn) || (dupMode && (loading || totalDupRows > 0)) ? (
         <p className="flex items-center gap-2 text-body-sm tabular-nums text-on-surface-variant">
           {loading ? <Spinner /> : null}
@@ -737,44 +870,30 @@ export function DatasetPreview({
       {fetchError ? <p className="text-body-sm text-danger">{fetchError}</p> : null}
 
       {/* Barre d'actions groupées */}
-      {withActions && actionable.length > 0 ? (
+      {withActions && (scope?.total ?? 0) > 0 ? (
         <div
           role="toolbar"
-          aria-label="Actions sur les lignes sélectionnées"
+          aria-label="Actions groupées"
           className="flex min-h-12 flex-wrap items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-lowest px-3 py-2"
         >
           <label className="flex items-center gap-2 text-body-sm text-on-surface">
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-[#0b2e6b]"
-              checked={allPicked}
-              onChange={() => setPicked(allPicked ? new Set() : new Set(actionable))}
-            />
-            Tout sélectionner (les lignes affichées)
+            <input type="checkbox" className="h-4 w-4 accent-[#0b2e6b]" checked={allPicked} onChange={toggleAll} />
+            Tout sélectionner — toute la catégorie (
+            <span className="tabular-nums">{(scope?.total ?? 0).toLocaleString("fr-FR")}</span> cellule(s) en attente)
           </label>
-          {selection.length > 0 ? (
+          {allPicked || selection.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2 text-body-sm text-on-surface">
-              <strong className="tabular-nums">{selection.length} ligne(s) sélectionnée(s)</strong>
+              <strong className="tabular-nums">
+                {allPicked
+                  ? `${(scope?.total ?? 0).toLocaleString("fr-FR")} cellule(s) sélectionnée(s)`
+                  : `${selection.length} ligne(s) sélectionnée(s)`}
+              </strong>
               <span aria-hidden="true">—</span>
-              <button type="button" className={smallPrimary} disabled={busyAny} onClick={() => validate(selection)}>
+              <button type="button" className={smallPrimary} disabled={busyAny} onClick={() => void bulk("approve")}>
                 <Icon name="check" className="h-4 w-4" />
-                Valider
+                Confirmer
               </button>
-              <button
-                type="button"
-                className={smallDanger}
-                disabled={busyAny}
-                onClick={() => openReject(selection)}
-              >
-                <Icon name="x" className="h-4 w-4" />
-                Rejeter
-              </button>
-              <button
-                type="button"
-                className={smallSecondary}
-                disabled={busyAny}
-                onClick={() => void submit(selection, "ignore")}
-              >
+              <button type="button" className={smallSecondary} disabled={busyAny} onClick={() => void bulk("ignore")}>
                 <Icon name="skipForward" className="h-4 w-4" />
                 Ignorer
               </button>
@@ -782,17 +901,25 @@ export function DatasetPreview({
             </div>
           ) : (
             <span className="text-body-sm text-on-surface-variant">
-              Cochez des lignes pour agir sur plusieurs à la fois.
+              Cochez des lignes, ou « Tout sélectionner », pour agir sans justification.
             </span>
           )}
         </div>
       ) : null}
 
       {notice ? (
-        <p role="status" className="flex items-center gap-2 text-body-sm text-success">
-          <Icon name="checkCircle" className="h-4 w-4" />
-          {notice}
-        </p>
+        <div role="status" className="flex flex-wrap items-center gap-3 text-body-sm text-success">
+          <span className="inline-flex items-center gap-2">
+            <Icon name="checkCircle" className="h-4 w-4" />
+            {notice}
+          </span>
+          {lastBatch ? (
+            <button type="button" className={smallSecondary} disabled={busyAny} onClick={undoBatch}>
+              <Icon name="rotateCcw" className="h-4 w-4" />
+              Annuler la décision
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {actionError && !dialog ? (
         <p role="alert" className="text-body-sm text-danger">
@@ -977,16 +1104,6 @@ export function DatasetPreview({
                           </button>
                           <button
                             type="button"
-                            className={`${ICON_BTN} border border-danger/30 bg-danger-container text-on-danger-container hover:opacity-90`}
-                            disabled={busyAny}
-                            title={`Rejeter la ligne ${idx + 1} (faux positif)`}
-                            aria-label={`Rejeter la ligne ${idx + 1}`}
-                            onClick={() => openReject([idx])}
-                          >
-                            <Icon name="x" className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
                             className={`${ICON_BTN} border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container`}
                             disabled={busyAny}
                             title={`Ignorer la ligne ${idx + 1}`}
@@ -1077,12 +1194,6 @@ export function DatasetPreview({
           title={dialog.title}
           description={dialog.description}
           warning={dialog.warning}
-          checklist={dialog.checklist}
-          checklistTitle={
-            dialog.bulk
-              ? "Ces cellules sont aussi signalées par d’autres détecteurs. Appliquer aussi à celles-ci ?"
-              : "Cette cellule est aussi signalée par les détecteurs ci-dessous. Appliquer aussi à celles-ci ?"
-          }
           busy={busy === true}
           error={dialogError}
           onCancel={() => {

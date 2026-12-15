@@ -745,6 +745,27 @@ class CaseService:
             raise HTTPException(status_code=400, detail="Aucune décision à annuler pour cette anomalie.")
         return self._undo_action(analysis, last.action_id, fallback=last, note="Décision annulée")
 
+    def undo_actions(self, analysis: Analysis, action_ids: list[str]) -> int:
+        """Annule toutes les actions d'un lot (sans commit). Ignore celles déjà annulées.
+
+        Seules les actions de cette analyse sont prises en compte.
+        """
+        wanted = {a for a in action_ids if a}
+        if not wanted:
+            return 0
+        live = {
+            row.action_id
+            for row in self.db.query(Decision.action_id).filter(
+                Decision.analysis_id == analysis.id,
+                Decision.action_id.in_(wanted),
+                Decision.active.is_(True),
+            )
+        }
+        reopened = 0
+        for action_id in sorted(live):
+            reopened += self._undo_action(analysis, action_id, fallback=None, note="Décision groupée annulée")
+        return reopened
+
     def _undo_action(self, analysis: Analysis, action_id: str | None, fallback: Decision | None, note: str) -> int:
         if action_id:
             decisions = self.db.query(Decision).filter(Decision.action_id == action_id, Decision.active.is_(True)).all()

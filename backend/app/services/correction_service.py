@@ -187,11 +187,13 @@ class CorrectionService:
             .all()
         )
 
-    def record_decisions(self, analysis_id: str, items: list[dict]) -> int:
+    def record_decisions(self, analysis_id: str, items: list[dict]) -> tuple[int, list[str]]:
         """Plusieurs décisions en une seule transaction (sélection de lignes dans le tableau).
 
         Tout ou rien : si une décision est refusée (ex. rejet sans justification), aucune
         n'est enregistrée. La re-détection est faite une seule fois pour tout le lot.
+        Renvoie (nombre d'anomalies fermées, actions du lot) : les actions permettent
+        d'annuler le lot entier (`undo_actions`).
         """
         analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
         if not analysis:
@@ -208,7 +210,23 @@ class CorrectionService:
             self.cases.forget_cache(analysis_id)
             raise
         self.db.commit()
-        return total
+        return total, list(batch.action_ids)
+
+    def undo_actions(self, analysis_id: str, action_ids: list[str]) -> int:
+        """« Annuler la décision » d'un lot entier (actions renvoyées par `record_decisions`).
+
+        Une seule transaction ; les actions déjà annulées sont ignorées. Renvoie le nombre
+        d'anomalies rouvertes. L'historique est conservé (décisions désactivées, pas effacées).
+        """
+        analysis = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if not analysis:
+            raise HTTPException(status_code=404, detail="Analyse introuvable.")
+        reopened = self.cases.undo_actions(analysis, action_ids)
+        if reopened == 0:
+            raise HTTPException(status_code=400, detail="Aucune décision active à annuler pour ce lot.")
+        self.db.commit()
+        self.cases.forget_cache(analysis_id)
+        return reopened
 
     def undo_decision(self, analysis_id: str, anomaly_id: str, decided_by: str = "agent_humain") -> int:
         """« Annuler la décision » : annule toute l'action (cas, correction, re-détection).

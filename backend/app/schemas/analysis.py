@@ -233,6 +233,12 @@ class DecisionBatch(BaseModel):
     decisions: list[DecisionCreate] = Field(min_length=1, max_length=500)
 
 
+class DecisionBatchUndo(BaseModel):
+    """Annulation d'un lot de décisions : les `action_ids` renvoyés par /decisions/batch."""
+
+    action_ids: list[str] = Field(min_length=1, max_length=5000)
+
+
 class DecisionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

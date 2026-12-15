@@ -23,6 +23,7 @@ from app.schemas.analysis import (
     CorrectionOut,
     DatasetRowsOut,
     DecisionBatch,
+    DecisionBatchUndo,
     DecisionCreate,
     DecisionOut,
     DuplicatesOut,
@@ -193,11 +194,25 @@ def create_decisions_batch(
     body: DecisionBatch,
     service: AnalysisService = Depends(get_analysis_service),
 ) -> dict:
-    """Valider / Rejeter / Ignorer plusieurs lignes d'un coup (une seule transaction)."""
-    count = service.corrections.record_decisions(
+    """Valider / Rejeter / Ignorer plusieurs lignes d'un coup (une seule transaction).
+
+    `action_ids` identifie le lot : à renvoyer à /decisions/batch/undo pour l'annuler en entier.
+    """
+    count, action_ids = service.corrections.record_decisions(
         analysis_id, [item.model_dump() for item in body.decisions]
     )
-    return {"recorded": count, "message": f"{count} décision(s) enregistrée(s)."}
+    return {"recorded": count, "action_ids": action_ids, "message": f"{count} décision(s) enregistrée(s)."}
+
+
+@router.post("/{analysis_id}/decisions/batch/undo")
+def undo_decisions_batch(
+    analysis_id: str,
+    body: DecisionBatchUndo,
+    service: AnalysisService = Depends(get_analysis_service),
+) -> dict:
+    """« Annuler la décision » d'un lot entier (une seule transaction, historique conservé)."""
+    reopened = service.corrections.undo_actions(analysis_id, body.action_ids)
+    return {"reopened": reopened, "message": f"Décision annulée : {reopened} anomalie(s) de nouveau en attente."}
 
 
 @router.delete("/{analysis_id}/decisions/{anomaly_id}")
