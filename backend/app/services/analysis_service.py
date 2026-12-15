@@ -444,6 +444,12 @@ class AnalysisService:
     @staticmethod
     def _anomaly_out(a: Anomaly, case: dict[str, Any] | None = None) -> AnomalyOut:
         extra = json.loads(a.extra_json) if a.extra_json else None
+        case = dict(case or {})
+        # Carte « colonne entière » recalculée sur la copie de travail corrigée (voir CaseService.live_cards).
+        explanation = case.pop("live_explanation", None) or a.explanation
+        live_extra = case.pop("live_extra", None)
+        if live_extra is not None:
+            extra = {**(extra or {}), **live_extra, "recounted": True}
         return AnomalyOut(
             id=a.id,
             analysis_id=a.analysis_id,
@@ -452,9 +458,9 @@ class AnalysisService:
             column_name=a.column_name,
             row_index=a.row_index,
             current_value=a.current_value,
-            explanation=a.explanation,
+            explanation=explanation,
             proposed_action=a.proposed_action,  # type: ignore[arg-type]
             method=a.method,
             extra=extra,
-            **(case or {}),
+            **case,
         )

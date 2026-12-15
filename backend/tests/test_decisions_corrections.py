@@ -293,6 +293,61 @@ def test_batch_undo_reopens_the_whole_batch(client, sample_csv):
     assert foreign.status_code == 400
 
 
+def test_column_cards_are_recounted_after_row_deletion(client, sample_csv):
+    """Cartes « colonne entière » recalculées sur la copie corrigée ; retirées si le compte tombe à 0."""
+    analysis = _create(client, sample_csv)
+    base = f"/api/v1/analyses/{analysis['id']}"
+
+    def card(category: str, column: str | None) -> dict | None:
+        return next(
+            (
+                a
+                for a in _anomalies(client, analysis["id"])
+                if a["category"] == category and a["row_index"] is None and a["column_name"] == column
+            ),
+            None,
+        )
+
+    assert "3 occurrence(s)" in card("duplicate_id", "identifiant")["explanation"]
+    assert card("duplicate", None) is not None
+    assert client.post(f"{base}/duplicates/remove").status_code == 200
+
+    # Les 3 « DJ-0002 » identiques → 1 conservé : plus d'identifiant répété, plus de doublon.
+    assert card("duplicate_id", "identifiant") is None
+    assert card("duplicate", None) is None
+    missing = card("missing", "region")  # ligne 3 conservée : toujours 1 manquant, sur 3 lignes
+    assert missing["extra"]["null_count"] == 1 and missing["extra"]["recounted"] is True
+    assert "33.3 %" in missing["explanation"]
+    assert not [r for r in client.get(f"{base}/changes").json()["remaining"] if r["category"] == "duplicate_id"]
+
+    # Annulation : cartes d'origine.
+    assert client.post(f"{base}/duplicates/undo").status_code == 200
+    assert "3 occurrence(s)" in card("duplicate_id", "identifiant")["explanation"]
+    assert "recounted" not in (card("missing", "region")["extra"] or {})
+
+
+def test_changes_summary_uses_true_duplicate_totals(client, tmp_path):
+    """Section G : lignes supprimées = vrai total, même au-delà du plafond des cas de ligne (40)."""
+    rows = [{"code": f"ID-{i:03d}", "valeur": i} for i in range(80)]
+    df = pd.DataFrame(rows + rows[:60])  # 60 paires de doublons exacts → 120 lignes concernées
+    path = tmp_path / "doublons.csv"
+    df.to_csv(path, index=False)
+    with path.open("rb") as handle:
+        created = client.post(
+            "/api/v1/analyses", files={"file": ("doublons.csv", handle, "text/csv")}, data={"id_column": "code"}
+        )
+    assert created.status_code == 201, created.text
+    analysis = created.json()["analysis"]
+    base = f"/api/v1/analyses/{analysis['id']}"
+    assert len(_row_level(analysis["anomalies"], "duplicate")) == 40  # plafond à la détection
+
+    assert client.post(f"{base}/duplicates/remove").json()["removed"] == 60
+    summary = client.get(f"{base}/changes").json()
+    assert summary["rows_removed"] == 60
+    dup = next(c for c in summary["by_category"] if c["category"] == "duplicate")
+    assert (dup["rows_deleted"], dup["corrected"], dup["open"]) == (60, 60, 0)
+
+
 def test_remove_duplicates_resolves_every_duplicate_anomaly(client, sample_csv):
     analysis = _create(client, sample_csv)
     base = f"/api/v1/analyses/{analysis['id']}"
@@ -300,7 +355,10 @@ def test_remove_duplicates_resolves_every_duplicate_anomaly(client, sample_csv):
     assert any(a["row_index"] is None for a in duplicates)  # résumé + détails
     client.post(f"{base}/duplicates/remove")
     after = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
-    assert {after[a["id"]] for a in duplicates} == {"resolved_by_correction", "resolved_row_deleted"}
+    rows = [a for a in duplicates if a["row_index"] is not None]
+    assert {after[a["id"]] for a in rows} == {"resolved_by_correction", "resolved_row_deleted"}
+    # Plus aucun doublon dans la copie de travail : la carte de synthèse n'est plus listée.
+    assert not [a for a in duplicates if a["row_index"] is None and a["id"] in after]
     client.post(f"{base}/duplicates/undo")
     after = {a["id"]: a["status"] for a in _anomalies(client, analysis["id"])}
     assert {after[a["id"]] for a in duplicates} == {"pending"}

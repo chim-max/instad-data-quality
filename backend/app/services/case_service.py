@@ -54,6 +54,25 @@ SUMMARY_CATEGORIES = {"coherence_summary", "validity_summary", "rules_summary", 
 # Contrôles de format : comptent dans la dimension « validité » du score.
 FORMAT_CATEGORIES = {"html_tags", "invalid_date"}
 ROW_LEVEL_CATEGORIES = {"outlier_iforest", "duplicate"}
+# Cartes « colonne entière » / synthèses recomptées sur la copie de travail corrigée (lignes
+# supprimées exclues) en relançant les mêmes détecteurs. Les atypiques ne le sont pas : leurs
+# bornes dépendent de toute la distribution, leurs cartes gardent les signalements initiaux.
+RECOUNTED_CATEGORIES = {
+    "missing",
+    "duplicate",
+    "duplicate_id",
+    "html_tags",
+    "invalid_date",
+    "format_summary",
+    "invalid_domain",
+    "validity_summary",
+    "incoherence",
+    "coherence_summary",
+    "rule_violation",
+    "rules_summary",
+}
+# Cartes recalculées, par version de la copie de travail (analyse, fichier, journal).
+_LIVE_CARDS_CACHE: dict[tuple[str, str, float, int], dict[tuple[str, str | None], DetectedAnomaly]] = {}
 
 CATEGORY_LABELS = {
     "missing": "Valeur manquante",
@@ -178,9 +197,57 @@ class CaseService:
         values = "|".join(str(canon(v)) for v in df.iloc[row].tolist())
         return "row:" + hashlib.sha1(values.encode("utf-8")).hexdigest()
 
+    def live_cards(self, analysis: Analysis) -> dict[tuple[str, str | None], DetectedAnomaly] | None:
+        """Cartes « colonne entière » recalculées sur la copie de travail corrigée.
+
+        None tant que rien n'a changé (aucune correction ni suppression) : les cartes enregistrées
+        sont alors exactes. Sinon : (catégorie, colonne) → carte re-détectée, pour les catégories de
+        RECOUNTED_CATEGORIES ; une carte absente signifie qu'il n'y a plus rien à signaler.
+        """
+        if not analysis.working_path:
+            return None
+        df, deleted = self.working.effective(analysis)
+        base = cached_working_frame(self.working.files, Path(analysis.working_path))
+        if df is base and not deleted:
+            return None
+        path = Path(analysis.working_path)
+        key = (analysis.id, str(path), path.stat().st_mtime, self.working._version(analysis.id))
+        hit = _LIVE_CARDS_CACHE.get(key)
+        if hit is not None:
+            return hit
+
+        keep = np.ones(len(df), dtype=bool)
+        keep[[i for i in deleted if 0 <= i < len(df)]] = False
+        view = df[keep]
+        anomalies = self._anomalies(analysis.id)
+        fmt = next((_extra(a) for a in anomalies if a.category == "format_summary"), None)
+        dictionary = None
+        if analysis.dictionary_json:
+            try:
+                dictionary = SpssDictionary.model_validate_json(analysis.dictionary_json)
+            except ValueError:
+                dictionary = None
+        found: list[DetectedAnomaly] = []
+        found += self.missing.detect_all(view, analysis.id_column)
+        if fmt is not None:  # anciennes analyses : pas de contrôle de format
+            found += self.formats.detect_all(view, date_columns=list(fmt.get("date_columns") or []))
+        found += self.validation.validate(view, dictionary=dictionary)
+        found += self.coherence.detect_all(view)
+        found += self.yaml_rules.detect_all(view)
+        cards = {
+            (det.category, det.column_name): det
+            for det in found
+            if det.row_index is None and det.category in RECOUNTED_CATEGORIES
+        }
+        if len(_LIVE_CARDS_CACHE) >= 2:
+            _LIVE_CARDS_CACHE.pop(next(iter(_LIVE_CARDS_CACHE)))
+        _LIVE_CARDS_CACHE[key] = cards
+        return cards
+
     def states(self, analysis: Analysis, anomalies: list[Anomaly] | None = None) -> dict[str, AnomalyState]:
         """Statut courant de chaque anomalie (dernière décision active et non obsolète)."""
         anomalies = anomalies if anomalies is not None else self._anomalies(analysis.id)
+        live = self.live_cards(analysis)
         decisions = (
             self.db.query(Decision)
             .filter(
@@ -202,6 +269,15 @@ class CaseService:
 
         result: dict[str, AnomalyState] = {}
         for a in anomalies:
+            if (
+                live is not None
+                and a.row_index is None
+                and a.category in RECOUNTED_CATEGORIES
+                and (a.category, a.column_name) not in live
+            ):
+                # Carte « colonne entière » dont le compte est tombé à 0 sur la copie corrigée.
+                result[a.id] = AnomalyState(status="obsolete")
+                continue
             state = AnomalyState()
             extra = _extra(a) if a.extra_json else {}
             if df is not None and "detected_on" in extra and self._current_ref(df, a) != extra["detected_on"]:
@@ -225,6 +301,7 @@ class CaseService:
         """Champs « cas » ajoutés à chaque anomalie : statut, cas, autres détecteurs."""
         everything = self._anomalies(analysis.id)
         states = self.states(analysis, everything)
+        live = self.live_cards(analysis)
         by_cell: dict[tuple[int, str], list[Anomaly]] = {}
         by_row: dict[int, list[Anomaly]] = {}
         for a in everything:
@@ -264,6 +341,11 @@ class CaseService:
                 "decision_comment": d.comment if d else None,
                 "decided_value": d.value_ref if d and not (d.value_ref or "").startswith("row:") else None,
             }
+            fresh = live.get((a.category, a.column_name)) if live is not None and a.row_index is None else None
+            if fresh is not None:
+                # Texte et comptes de la carte recalculés sur la copie de travail corrigée.
+                info["live_explanation"] = fresh.explanation
+                info["live_extra"] = dict(fresh.extra or {})
             if a.row_index is not None:
                 if a.column_name:
                     info["case_detectors"] = brief(by_cell.get((a.row_index, a.column_name), []), a.id)
@@ -1030,6 +1112,7 @@ class CaseService:
             item[key] += 1
         rows_before = int(analysis.row_count or len(df))
         removed = len([i for i in deleted if 0 <= i < len(df)])
+        self._true_duplicate_totals(analysis, df, deleted, by_category)
         has_changes = bool(
             self.db.query(Decision.id).filter(Decision.analysis_id == analysis.id, Decision.active.is_(True)).first()
             or self.db.query(Correction.seq)
@@ -1057,6 +1140,44 @@ class CaseService:
             "by_category": sorted(by_category.values(), key=lambda x: x["label"]),
             "has_changes": has_changes,
         }
+
+    def _true_duplicate_totals(
+        self,
+        analysis: Analysis,
+        df: pd.DataFrame,
+        deleted: frozenset[int],
+        by_category: dict[str, dict[str, Any]],
+    ) -> None:
+        """Ligne « Doublons » de G : vrais totaux, pas les cas de ligne (plafonnés à la détection).
+
+        - lignes supprimées : lignes retirées par les suppressions de doublons actives ;
+        - corrigées : premières occurrences conservées (un exemplaire par groupe supprimé) ;
+        - en attente : lignes encore en double dans la copie de travail (à supprimer).
+        Confirmées / rejetées / ignorées restent celles des décisions prises sur les cas.
+        """
+        item = by_category.get("duplicate")
+        if item is None:
+            return
+        drops = (
+            self.db.query(Correction)
+            .filter(
+                Correction.analysis_id == analysis.id,
+                Correction.active.is_(True),
+                Correction.kind == "drop_rows",
+            )
+            .all()
+        )
+        rows_deleted: set[int] = set()
+        groups = 0
+        for entry in drops:
+            payload = json.loads(entry.rows_json or "{}")
+            rows_deleted.update(int(i) for i in payload.get("rows", []) if 0 <= int(i) < len(df))
+            groups += int(payload.get("groups") or 0)
+        keep = np.ones(len(df), dtype=bool)
+        keep[[i for i in deleted if 0 <= i < len(df)]] = False
+        item["rows_deleted"] = len(rows_deleted)
+        item["corrected"] = groups
+        item["open"] = int(df[keep].duplicated(keep="first").sum())
 
     def _remaining(
         self,
