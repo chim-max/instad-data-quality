@@ -47,7 +47,7 @@ instad-data-quality-ai/
 ### 1. Backend
 
 ```powershell
-cd C:\Users\hp\Documents\nstad-data-quality-ai
+cd C:\Users\T490\Documents\instad-data-quality
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r backend\requirements.txt
@@ -57,7 +57,7 @@ python backend\scripts\generate_samples.py
 ### 2. Frontend
 
 ```powershell
-cd C:\Users\hp\Documents\nstad-data-quality-ai\frontend
+cd C:\Users\T490\Documents\instad-data-quality\frontend
 npm install
 ```
 
@@ -70,7 +70,7 @@ Ouvrir **deux** terminaux PowerShell.
 ### Terminal A — API
 
 ```powershell
-cd C:\Users\hp\Documents\nstad-data-quality-ai
+cd C:\Users\T490\Documents\instad-data-quality
 .\.venv\Scripts\Activate.ps1
 $env:PYTHONPATH = "$PWD\backend"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --reload-dir backend\app --host 127.0.0.1 --port 8000
@@ -82,7 +82,7 @@ Documentation interactive : http://127.0.0.1:8000/docs
 ### Terminal B — Interface
 
 ```powershell
-cd C:\Users\hp\Documents\nstad-data-quality-ai\frontend
+cd C:\Users\T490\Documents\instad-data-quality\frontend
 npm run dev
 ```
 
@@ -99,7 +99,7 @@ Interface : http://127.0.0.1:3000
 ## Tests
 
 ```powershell
-cd C:\Users\hp\Documents\nstad-data-quality-ai
+cd C:\Users\T490\Documents\instad-data-quality
 .\.venv\Scripts\Activate.ps1
 $env:PYTHONPATH = "$PWD\backend"
 pytest backend\tests -v
