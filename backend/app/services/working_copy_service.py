@@ -65,8 +65,16 @@ def _cell_text(value: Any) -> str | None:
 
 
 def _set_cell(df: pd.DataFrame, row: int, column: str, value: str) -> None:
-    """Écrit `value` dans la cellule en respectant le type de la colonne si possible."""
+    """Écrit `value` dans la cellule en respectant le type de la colonne si possible.
+
+    Valeur vide (« Mettre à vide ») : la cellule devient manquante (NaN), comme dans le fichier lu.
+    """
     series = df[column]
+    if not value.strip():
+        if pd.api.types.is_integer_dtype(series) or pd.api.types.is_bool_dtype(series):
+            df[column] = series.astype("float64" if pd.api.types.is_integer_dtype(series) else object)
+        df.iloc[row, df.columns.get_loc(column)] = np.nan
+        return
     is_numeric = pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
     new: Any = value
     if is_numeric:

@@ -33,6 +33,7 @@ class CorrectionService:
         decided_by: str = "agent_humain",
         apply_to_column: bool = False,
         also_apply: list[str] | None = None,
+        clear_value: bool = False,
         commit: bool = True,
         batch=None,
     ) -> tuple[Decision | None, int]:
@@ -75,6 +76,7 @@ class CorrectionService:
                     corrected_value=corrected_value,
                     justification=comment,
                     also_apply=also_apply,
+                    clear_value=clear_value,
                     decided_by=decided_by,
                     batch=batch,
                 )

@@ -225,6 +225,8 @@ class DecisionCreate(BaseModel):
     # Rejeter : autres anomalies de la même cellule auxquelles appliquer aussi le rejet.
     # None = règle par défaut (les « à vérifier » oui, les erreurs certaines non).
     also_apply: list[str] | None = None
+    # « Mettre à vide » : Valider en vidant la cellule (cellule d'une ligne uniquement).
+    clear_value: bool = False
 
 
 class DecisionBatch(BaseModel):

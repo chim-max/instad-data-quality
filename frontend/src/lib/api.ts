@@ -445,6 +445,8 @@ export interface DecisionInput {
   apply_to_column?: boolean;
   /** Rejeter : autres anomalies de la même cellule à rejeter aussi (cases cochées). */
   also_apply?: string[];
+  /** « Mettre à vide » : Valider en vidant la cellule. */
+  clear_value?: boolean;
 }
 
 /** Score initial (import) et score actuel (copie de travail corrigée + décisions). */

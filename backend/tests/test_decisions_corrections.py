@@ -348,6 +348,36 @@ def test_changes_summary_uses_true_duplicate_totals(client, tmp_path):
     assert (dup["rows_deleted"], dup["corrected"], dup["open"]) == (60, 60, 0)
 
 
+def test_clear_value_empties_the_cell_and_can_be_undone(client, tmp_path):
+    """« Mettre à vide » : la cellule devient manquante (pas une chaîne vide) ; annulable."""
+    dates = ["2025-01-10", "2025-02-11", "2025-13-45", "2025-03-12", "2025-04-13", "2025-05-14", "2025-06-15"]
+    path = tmp_path / "dates.csv"
+    pd.DataFrame({"code": [f"C{i}" for i in range(7)], "date_collecte": dates}).to_csv(path, index=False)
+    with path.open("rb") as handle:
+        created = client.post("/api/v1/analyses", files={"file": ("dates.csv", handle, "text/csv")})
+    assert created.status_code == 201, created.text
+    analysis = created.json()["analysis"]
+    base = f"/api/v1/analyses/{analysis['id']}"
+    bad = next(a for a in _row_level(analysis["anomalies"], "invalid_date") if a["row_index"] == 2)
+
+    # Seulement pour Valider une cellule.
+    assert _decide(client, analysis["id"], bad["id"], "ignore", clear_value=True).status_code == 400
+    response = _decide(client, analysis["id"], bad["id"], "approve", clear_value=True)
+    assert response.status_code == 201, response.text
+    assert _row(client, analysis["id"], 2)["date_collecte"] is None
+    assert _status(client, analysis["id"], bad["id"]) == "resolved_by_correction"
+    # La cellule vidée est désormais une valeur manquante, détectée comme telle.
+    assert [a for a in _row_level(_anomalies(client, analysis["id"]), "missing") if a["row_index"] == 2]
+    summary = client.get(f"{base}/changes").json()
+    assert summary["cells_corrected"] == 1
+    assert next(c for c in summary["by_category"] if c["category"] == "invalid_date")["corrected"] == 1
+
+    assert client.delete(f"{base}/decisions/{bad['id']}").status_code == 200
+    assert _row(client, analysis["id"], 2)["date_collecte"] == "2025-13-45"
+    assert _status(client, analysis["id"], bad["id"]) == "pending"
+    assert not [a for a in _row_level(_anomalies(client, analysis["id"]), "missing") if a["row_index"] == 2]
+
+
 def test_remove_duplicates_resolves_every_duplicate_anomaly(client, sample_csv):
     analysis = _create(client, sample_csv)
     base = f"/api/v1/analyses/{analysis['id']}"

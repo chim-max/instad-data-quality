@@ -16,7 +16,7 @@ import {
   rowGroupOf,
   statusOf,
 } from "@/lib/caseStatus";
-import { isObviousCategory } from "@/lib/decisionKinds";
+import { EMPTY_VALUE_MESSAGE, VALUE_CATEGORIES, correctedValueError, isObviousCategory } from "@/lib/decisionKinds";
 import {
   Anomaly,
   DatasetRow,
@@ -224,12 +224,16 @@ export function DatasetPreview({
   /** « Tout sélectionner » : toute la catégorie (cartes « colonne entière » comprises). */
   const [wholeCategory, setWholeCategory] = useState(false);
   const [lastBatch, setLastBatch] = useState<LastBatch | null>(null);
+  /** Erreurs affichées sous les champs « Valeur corrigée » (clé : ligne|colonne). */
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const dupMode = selected === DUPLICATE;
   const highlightOn = selected !== "";
   // Évidente : action groupée ici. Jugement : décision dans la liste F. « Toutes » : lecture seule.
   const obviousMode = highlightOn && selected !== ALL && !dupMode && isObviousCategory(selected);
   const judgmentMode = highlightOn && selected !== ALL && !dupMode && !obviousMode;
+  // Valeurs invalides (dates, balises HTML) : ✓ applique la valeur saisie, jamais la valeur telle quelle.
+  const valueMode = obviousMode && VALUE_CATEGORIES.has(selected);
 
   // Aperçu à jour : premières lignes de la copie de travail corrigée.
   useEffect(() => {
@@ -451,6 +455,79 @@ export function DatasetPreview({
   const hasDraft = (idx: number, mark: Mark) => [...editableOf(mark).keys()].some((col) => draftOf(idx, col) !== "");
 
   /**
+   * Champs « Valeur corrigée » d'une ligne : vide, invalide ou valide.
+   * Lit la valeur saisie dans le tableau (ou la suggestion pré-remplie) : c'est elle qui est appliquée.
+   */
+  function checkRow(idx: number): { state: "valid" | "empty" | "invalid"; errors: Record<string, string> } {
+    const mark = marks.get(idx);
+    const errors: Record<string, string> = {};
+    let empty = false;
+    let invalid = false;
+    const fields = mark ? [...editableOf(mark).entries()].filter(([, kind]) => kind === "value") : [];
+    for (const [col] of fields) {
+      const value = draftOf(idx, col);
+      const error = correctedValueError(selected, value);
+      if (!error) continue;
+      errors[draftKey(idx, col)] = error;
+      if (value) invalid = true;
+      else empty = true;
+    }
+    if (fields.length === 0) empty = true;
+    return { state: invalid ? "invalid" : empty ? "empty" : "valid", errors };
+  }
+
+  /** Remplace les erreurs affichées des lignes données. */
+  function setRowErrors(indices: number[], errors: Record<string, string>) {
+    const rowsSet = new Set(indices);
+    setFieldErrors((prev) => {
+      const next: Record<string, string> = {};
+      for (const [key, msg] of Object.entries(prev)) if (!rowsSet.has(Number(key.split("|")[0]))) next[key] = msg;
+      return { ...next, ...errors };
+    });
+  }
+
+  /** ✓ d'une ligne. Valeur invalide : applique directement la valeur saisie, sans fenêtre. */
+  function applyRow(idx: number) {
+    if (!valueMode) {
+      validate([idx]);
+      return;
+    }
+    const { state, errors } = checkRow(idx);
+    setRowErrors([idx], errors);
+    if (state !== "valid") return; // vide ou invalide : message sous le champ, rien n'est appliqué
+    void submit([idx], "approve");
+  }
+
+  /** « Mettre à vide » : la cellule devient manquante (annulable depuis la ligne). */
+  async function clearRow(idx: number) {
+    const mark = marks.get(idx);
+    if (!mark) return;
+    const inputs: DecisionInput[] = caseReps(pendingOf(mark))
+      .filter((a) => a.column_name)
+      .map((a) => ({ anomaly_id: a.id, decision: "approve", clear_value: true, decided_by: "agent_humain" }));
+    if (inputs.length === 0) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      await createDecisions(analysisId, inputs);
+      setLastBatch(null);
+      setRowErrors([idx], {});
+      setDrafts((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) if (Number(key.split("|")[0]) === idx) delete next[key];
+        return next;
+      });
+      setNotice(`Ligne ${idx + 1} : cellule vidée (elle compte désormais comme valeur manquante).`);
+      await onChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Échec de la mise à vide.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
    * Enregistre une décision pour chaque cas ouvert des lignes données (un seul appel, une décision
    * par cellule : le serveur l'applique aux autres détecteurs du cas selon les règles).
    */
@@ -495,6 +572,7 @@ export function DatasetPreview({
         return next;
       });
       setPicked((prev) => new Set([...prev].filter((i) => !finished.has(i))));
+      setRowErrors(indices, {});
       setNotice(
         `${done} ligne(s) ${DECISION_LABEL[decision]}` +
           (skipped ? ` · ${skipped} ligne(s) non validée(s) : valeur manquante à saisir.` : "."),
@@ -542,6 +620,12 @@ export function DatasetPreview({
    */
   async function bulk(decision: Decision) {
     if (!scope) return;
+    // Valeurs invalides : seules les lignes avec une valeur saisie valide sont corrigées
+    // (le nettoyage HTML de toute la colonne reste une correction, traitée plus bas).
+    if (decision === "approve" && valueMode && !(wholeCategory && selected === "html_tags")) {
+      await applyTypedValues();
+      return;
+    }
     const label = categoryLabel(selected);
     const auto = `Décision groupée (aperçu E) : ${BULK_VERB[decision].toLowerCase()} — ${label}.`;
     const inputs: DecisionInput[] = [];
@@ -598,6 +682,80 @@ export function DatasetPreview({
       await onChanged();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Échec de la décision groupée.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * « Tout sélectionner » (ou sélection) + ✓ sur une catégorie « valeur invalide » : applique les
+   * lignes dont la valeur saisie est valide ; les autres restent en attente, un seul message récapitule.
+   */
+  async function applyTypedValues() {
+    if (!scope) return;
+    const indices = wholeCategory
+      ? [...new Set(scope.cells.map((a) => a.row_index).filter((i): i is number => i != null))]
+      : selection;
+    const valid: number[] = [];
+    let empty = 0;
+    let invalid = 0;
+    const errors: Record<string, string> = {};
+    for (const idx of indices) {
+      const check = checkRow(idx);
+      if (check.state === "valid") valid.push(idx);
+      else if (check.state === "empty") empty += 1;
+      else {
+        invalid += 1;
+        Object.assign(errors, check.errors); // seules les valeurs invalides sont signalées sous le champ
+      }
+    }
+    setRowErrors(indices, errors);
+    const rest = [
+      empty ? `${empty} ligne(s) sans valeur restent en attente` : "",
+      invalid ? `${invalid} ligne(s) avec une valeur invalide restent en attente (voir sous les champs)` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    setNotice(null);
+    if (valid.length === 0) {
+      setActionError(`Aucune valeur valide saisie : ${rest || "rien à appliquer"}.`);
+      return;
+    }
+    const inputs: DecisionInput[] = [];
+    for (const idx of valid) {
+      const mark = marks.get(idx);
+      for (const a of caseReps(mark ? pendingOf(mark) : [])) {
+        if (!a.column_name) continue;
+        inputs.push({
+          anomaly_id: a.id,
+          decision: "approve",
+          corrected_value: draftOf(idx, a.column_name),
+          decided_by: "agent_humain",
+        });
+      }
+    }
+    setBusy(true);
+    setActionError(null);
+    try {
+      const actionIds: string[] = [];
+      for (let i = 0; i < inputs.length; i += BATCH_SIZE) {
+        const res = await createDecisions(analysisId, inputs.slice(i, i + BATCH_SIZE));
+        actionIds.push(...(res.action_ids ?? []));
+      }
+      const done = new Set(valid);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) if (done.has(Number(key.split("|")[0]))) delete next[key];
+        return next;
+      });
+      const text = `${valid.length} ligne(s) corrigée(s)`;
+      setLastBatch({ actionIds, label: text });
+      setNotice(rest ? `${text} · ${rest}.` : `${text}.`);
+      setPicked((prev) => new Set([...prev].filter((i) => !done.has(i))));
+      setWholeCategory(false);
+      await onChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Échec de la correction groupée.");
     } finally {
       setBusy(false);
     }
@@ -891,7 +1049,7 @@ export function DatasetPreview({
               <span aria-hidden="true">—</span>
               <button type="button" className={smallPrimary} disabled={busyAny} onClick={() => void bulk("approve")}>
                 <Icon name="check" className="h-4 w-4" />
-                Confirmer
+                {valueMode ? "Appliquer les valeurs saisies" : "Confirmer"}
               </button>
               <button type="button" className={smallSecondary} disabled={busyAny} onClick={() => void bulk("ignore")}>
                 <Icon name="skipForward" className="h-4 w-4" />
@@ -1075,13 +1233,48 @@ export function DatasetPreview({
                               String(value)
                             )}
                             {kind === "value" ? (
-                              <input
-                                value={drafts[key] ?? suggestionOf(idx, col) ?? ""}
-                                onChange={(e) => setDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
-                                placeholder="Valeur corrigée"
-                                aria-label={`Valeur corrigée (facultative), ligne ${idx + 1}, colonne ${col}`}
-                                className={`${smallInput} w-28 font-normal`}
-                              />
+                              <span className="inline-flex flex-col gap-0.5">
+                                <input
+                                  value={drafts[key] ?? suggestionOf(idx, col) ?? ""}
+                                  onChange={(e) => {
+                                    const text = e.target.value;
+                                    setDrafts((prev) => ({ ...prev, [key]: text }));
+                                    if (fieldErrors[key]) setRowErrors([idx], {});
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && valueMode && canAct) applyRow(idx);
+                                  }}
+                                  placeholder={selected === "invalid_date" ? "AAAA-MM-JJ" : "Valeur corrigée"}
+                                  aria-label={`Valeur corrigée, ligne ${idx + 1}, colonne ${col}`}
+                                  aria-invalid={fieldErrors[key] ? true : undefined}
+                                  aria-describedby={fieldErrors[key] ? `err-${idx}-${col}` : undefined}
+                                  className={`${smallInput} w-32 font-normal ${fieldErrors[key] ? "border-danger ring-1 ring-danger" : ""}`}
+                                />
+                                {fieldErrors[key] ? (
+                                  <span
+                                    id={`err-${idx}-${col}`}
+                                    role="alert"
+                                    className="max-w-56 whitespace-normal text-label-sm font-normal text-danger"
+                                  >
+                                    {fieldErrors[key] === EMPTY_VALUE_MESSAGE ? (
+                                      <>
+                                        Saisissez une valeur ou choisissez{" "}
+                                        <button
+                                          type="button"
+                                          className="font-semibold underline underline-offset-2 hover:text-primary"
+                                          disabled={busyAny}
+                                          onClick={() => void clearRow(idx)}
+                                        >
+                                          Mettre à vide
+                                        </button>
+                                        .
+                                      </>
+                                    ) : (
+                                      fieldErrors[key]
+                                    )}
+                                  </span>
+                                ) : null}
+                              </span>
                             ) : null}
                           </span>
                         )}
@@ -1096,12 +1289,30 @@ export function DatasetPreview({
                             type="button"
                             className={`${ICON_BTN} bg-primary text-on-primary hover:opacity-90`}
                             disabled={busyAny || needsValue}
-                            title={needsValue ? "Saisissez d’abord la valeur manquante" : `Valider la ligne ${idx + 1}`}
-                            aria-label={`Valider la ligne ${idx + 1}`}
-                            onClick={() => validate([idx])}
+                            title={
+                              needsValue
+                                ? "Saisissez d’abord la valeur manquante"
+                                : valueMode
+                                  ? `Appliquer la valeur saisie (ligne ${idx + 1})`
+                                  : `Valider la ligne ${idx + 1}`
+                            }
+                            aria-label={valueMode ? `Appliquer la valeur saisie, ligne ${idx + 1}` : `Valider la ligne ${idx + 1}`}
+                            onClick={() => applyRow(idx)}
                           >
                             <Icon name="check" className="h-4 w-4" />
                           </button>
+                          {valueMode ? (
+                            <button
+                              type="button"
+                              className={`${ICON_BTN} border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container`}
+                              disabled={busyAny}
+                              title={`Mettre à vide (ligne ${idx + 1}) : la cellule devient une valeur manquante`}
+                              aria-label={`Mettre à vide, ligne ${idx + 1}`}
+                              onClick={() => void clearRow(idx)}
+                            >
+                              <Icon name="eraser" className="h-4 w-4" />
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className={`${ICON_BTN} border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container`}

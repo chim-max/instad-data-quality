@@ -182,6 +182,7 @@ def create_decision(
         decided_by=body.decided_by,
         apply_to_column=body.apply_to_column,
         also_apply=body.also_apply,
+        clear_value=body.clear_value,
     )
     out = DecisionOut.model_validate(row)
     out.cascaded_count = cascaded

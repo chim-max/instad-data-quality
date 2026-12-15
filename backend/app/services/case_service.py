@@ -501,11 +501,14 @@ class CaseService:
         corrected_value: str | None = None,
         justification: str | None = None,
         also_apply: list[str] | None = None,
+        clear_value: bool = False,
         decided_by: str = "agent_humain",
         batch: _Batch,
     ) -> int:
         """Applique une décision au cas de `anomaly`. Renvoie le nombre d'anomalies fermées.
 
+        `clear_value` (« Mettre à vide ») : Valider en vidant la cellule ; une valeur manquante
+        y sera ensuite détectée comme pour toute correction.
         Ne fait pas de commit : appeler `finish(batch)` puis valider la transaction.
         """
         if anomaly.id in batch.decided:
@@ -556,12 +559,20 @@ class CaseService:
             closed.append({"anomaly_id": target.id, "category": target.category, "status": status})
 
         new_value = canon(corrected_value) if corrected_value is not None else None
+        is_cell = anomaly.row_index is not None and bool(anomaly.column_name)
+        if clear_value:
+            if verb != "approve" or not is_cell:
+                raise HTTPException(
+                    status_code=http_status.HTTP_400_BAD_REQUEST,
+                    detail="« Mettre à vide » ne s'applique qu'à la validation d'une cellule.",
+                )
+            if current_ref is None:
+                raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail="La cellule est déjà vide.")
+            corrected_value = ""
         changes_value = (
             verb == "approve"
-            and anomaly.row_index is not None
-            and bool(anomaly.column_name)
-            and new_value is not None
-            and new_value != current_ref
+            and is_cell
+            and (clear_value or (new_value is not None and new_value != current_ref))
         )
 
         if verb == "approve" and changes_value:
