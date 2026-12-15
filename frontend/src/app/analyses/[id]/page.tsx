@@ -1122,44 +1122,7 @@ export default function AnalysisDetailPage() {
                     <Icon name="checkCircle" className="h-4 w-4" />
                     Toutes les anomalies ont été traitées : le fichier corrigé est prêt.
                   </p>
-                ) : (
-                  <div className="flex flex-col gap-3 rounded-tile border border-warning/40 bg-warning-container/40 p-4">
-                    <p className="text-body-sm text-on-surface">
-                      <strong className="tabular-nums">{changes.remaining_total.toLocaleString("fr-FR")}</strong>{" "}
-                      problème(s) restent dans la copie de travail. Le fichier corrigé sera téléchargeable quand
-                      tout sera traité (corrigé, ligne supprimée, ou confirmé / rejeté / ignoré — cellule par
-                      cellule ou avec la carte « colonne entière »).
-                    </p>
-                    <ul className="flex flex-col gap-1.5">
-                      {changes.remaining.map((r) => (
-                        <li
-                          key={`${r.category}-${r.column ?? "*"}`}
-                          className="flex flex-wrap items-center justify-between gap-2 text-body-sm text-on-surface"
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <span
-                              className={`h-2 w-2 rounded-full ${r.severity === "error" ? "bg-danger" : "bg-warning"}`}
-                              aria-hidden="true"
-                            />
-                            {categoryLabel(r.category)}
-                            {r.column ? <span className="text-on-surface-variant">— {r.column}</span> : null}
-                            <strong className="tabular-nums">{r.count.toLocaleString("fr-FR")}</strong>
-                          </span>
-                          <button
-                            type="button"
-                            className="text-label-sm text-primary underline-offset-2 hover:underline"
-                            onClick={() => {
-                              setCategory(r.category);
-                              document.getElementById("section-f")?.scrollIntoView({ behavior: "smooth", block: "start" });
-                            }}
-                          >
-                            Voir dans la liste
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                ) : null}
 
                 <div className="flex flex-col gap-3 border-t border-outline-variant pt-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1206,26 +1169,6 @@ export default function AnalysisDetailPage() {
               Voir la comparaison
               <Icon name="arrowRight" className="h-4 w-4" />
             </Link>
-          </section>
-
-          {/* Phase 2 */}
-          <section className={`${cardClass} flex flex-col justify-between gap-4 sm:flex-row sm:items-center`}>
-            <div className="flex flex-col gap-1">
-              <h2 className="text-headline text-primary">Contrôle intelligent — Phase 2</h2>
-              <p className="text-body text-on-surface-variant">
-                Opérationnel : validité des codes, cohérence, IQR, Isolation Forest, validation humaine,
-                copie corrigée, rapport HTML/JSON.
-              </p>
-            </div>
-            <div className="flex shrink-0 flex-wrap gap-2">
-              <Link href="/validation" className={btnCta}>
-                Valider les corrections
-              </Link>
-              <Link href="/rapport" className={btnPrimary}>
-                Générer le rapport
-                <Icon name="arrowRight" className="h-4 w-4" />
-              </Link>
-            </div>
           </section>
         </div>
       </div>
