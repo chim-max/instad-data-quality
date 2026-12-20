@@ -28,9 +28,11 @@ from app.schemas.analysis import (
     DecisionOut,
     DuplicatesOut,
     ScoreOut,
+    RulesProfileOption,
     ScoreBreakdown,
     SpssDictionary,
 )
+from app.rules.profiles import is_valid_choice, list_profiles
 from app.services.analysis_service import AnalysisService
 from app.services.comparison_service import ComparisonService
 
@@ -51,10 +53,34 @@ async def create_analysis(
     file: UploadFile = File(..., description="Fichier CSV, Excel (.xlsx) ou SPSS (.sav)"),
     # Facultatif : sans valeur, la colonne identifiant est détectée automatiquement.
     id_column: str | None = Form(default=None),
+    # Facultatif : « auto » (défaut, d'après les colonnes), « aucun », ou l'id d'un profil (ex. « cyber »).
+    rules_profile: str | None = Form(default=None),
     service: AnalysisService = Depends(get_analysis_service),
 ) -> AnalysisCreateResponse:
-    detail = await service.create_from_upload(file, id_column=id_column or None)
+    if not is_valid_choice(rules_profile):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "unknown_rules_profile", "message": "Profil de règles inconnu."},
+        )
+    detail = await service.create_from_upload(
+        file, id_column=id_column or None, rules_profile=rules_profile or None
+    )
     return AnalysisCreateResponse(analysis=detail)
+
+
+@router.get("/rules-profiles", response_model=list[RulesProfileOption])
+def list_rules_profiles() -> list[RulesProfileOption]:
+    """Profils de règles métier disponibles (choix « Profil de règles » à l'import)."""
+    return [
+        RulesProfileOption(
+            id=p.id,
+            label=p.label,
+            description=p.description,
+            activation_columns=list(p.activation_columns),
+            min_columns=p.min_columns,
+        )
+        for p in list_profiles()
+    ]
 
 
 @router.get("", response_model=list[AnalysisSummary])

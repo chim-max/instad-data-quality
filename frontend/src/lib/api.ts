@@ -119,6 +119,24 @@ export interface AnalysisSummary {
   id_column_reason?: string | null;
 }
 
+export interface RulesProfileInfo {
+  id: string;
+  label: string;
+  /** « auto » : détecté d'après les colonnes ; « choisi » : sélectionné à l'import. */
+  mode: "auto" | "choisi";
+  matched_columns: string[];
+  rules_applied: number;
+  rules_broken: number;
+}
+
+export interface RulesProfileOption {
+  id: string;
+  label: string;
+  description: string;
+  activation_columns: string[];
+  min_columns: number;
+}
+
 export interface AnalysisDetail extends AnalysisSummary {
   score?: ScoreBreakdown | null;
   profile?: DatasetProfile | null;
@@ -128,6 +146,8 @@ export interface AnalysisDetail extends AnalysisSummary {
   has_spss_dictionary?: boolean;
   dictionary?: SpssDictionary | null;
   source_format?: string | null;
+  /** Profil de règles métier appliqué (ex. « Cybersécurité ») ; null = aucun. */
+  rules_profile?: RulesProfileInfo | null;
 }
 
 export interface AnalysisCreateResponse {
@@ -172,6 +192,12 @@ async function handle<T>(res: Response): Promise<T> {
 
 export async function listAnalyses(): Promise<AnalysisSummary[]> {
   const res = await fetch(`${API_URL}/analyses`, { cache: "no-store" });
+  return handle(res);
+}
+
+/** Profils de règles métier proposés à l'import. */
+export async function listRulesProfiles(): Promise<RulesProfileOption[]> {
+  const res = await fetch(`${API_URL}/analyses/rules-profiles`, { cache: "no-store" });
   return handle(res);
 }
 
@@ -291,10 +317,13 @@ export function createAnalysisWithProgress(
   file: File,
   onProgress: (fraction: number) => void,
   onUploaded: () => void,
+  /** « auto » (défaut), « aucun » ou l'id d'un profil de règles. */
+  rulesProfile?: string,
 ): Promise<AnalysisCreateResponse> {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append("file", file);
+    if (rulesProfile) form.append("rules_profile", rulesProfile);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_URL}/analyses`);
     xhr.upload.onprogress = (e) => {

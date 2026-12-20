@@ -148,6 +148,17 @@ class FormatService:
                 )
         return results, checked, columns, total
 
+    @staticmethod
+    def _naive(parsed: pd.Series) -> pd.Series:
+        """Dates avec fuseau (ex. « 2026-03-01T10:00:00Z ») → heure UTC sans fuseau.
+
+        Sans cela, la comparaison avec « aujourd'hui » (sans fuseau) lève une TypeError et
+        l'analyse entière échoue (journaux horodatés en ISO 8601 avec « Z » ou « +03:00 »).
+        """
+        if isinstance(parsed.dtype, pd.DatetimeTZDtype):
+            return parsed.dt.tz_convert("UTC").dt.tz_localize(None)
+        return parsed
+
     def detect_dates(self, df: pd.DataFrame, columns: list[str]) -> tuple[list[DetectedAnomaly], int, int]:
         """Renvoie (anomalies détaillées, cellules contrôlées, dates en défaut)."""
         results: list[DetectedAnomaly] = []
@@ -163,12 +174,13 @@ class FormatService:
             else:
                 text = raw.astype("string")
                 # ISO d'abord (rapide sur 100 000 lignes), puis formats libres jour/mois sur le reste.
-                parsed = pd.to_datetime(text, errors="coerce", format="ISO8601")
+                parsed = self._naive(pd.to_datetime(text, errors="coerce", format="ISO8601"))
                 retry = present & parsed.isna() & ~text.str.match(ISO_LIKE, na=False)
                 if retry.any():
-                    parsed.loc[retry] = pd.to_datetime(
-                        text[retry], errors="coerce", dayfirst=True, format="mixed"
+                    parsed.loc[retry] = self._naive(
+                        pd.to_datetime(text[retry], errors="coerce", dayfirst=True, format="mixed")
                     )
+            parsed = self._naive(parsed)
             unreadable = present & parsed.isna()
             too_old = present & parsed.notna() & (parsed.dt.year < MIN_YEAR)
             future = present & parsed.notna() & (parsed > today)

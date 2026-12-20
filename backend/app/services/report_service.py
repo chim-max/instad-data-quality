@@ -42,6 +42,23 @@ class ReportService:
         for a in anomalies:
             by_category[a.category] = by_category.get(a.category, 0) + 1
 
+        # Profil de règles métier appliqué (ex. « Cybersécurité ») — absent sinon.
+        rules_profile = None
+        prof = next((a for a in anomalies if a.category == "profile_summary" and a.extra_json), None)
+        if prof is not None:
+            extra = json.loads(prof.extra_json)
+            rules_profile = {
+                "id": extra.get("profile"),
+                "label": extra.get("profile_label"),
+                "mode": extra.get("mode"),
+                "rules_applied": extra.get("rules_applied"),
+                "rules_broken": extra.get("rules_broken"),
+                "rules": [
+                    {"id": r.get("id"), "label": r.get("label"), "count": r.get("count"), "skipped": r.get("skipped")}
+                    for r in extra.get("rules") or []
+                ],
+            }
+
         payload = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "app": self.settings.app_name,
@@ -55,6 +72,7 @@ class ReportService:
                 "quality_score": analysis.quality_score,
                 "created_at": analysis.created_at.isoformat() if analysis.created_at else None,
             },
+            "rules_profile": rules_profile,
             "score_detail": json.loads(analysis.score_detail_json) if analysis.score_detail_json else None,
             "anomaly_totals": {
                 "total": len(anomalies),
@@ -99,6 +117,23 @@ class ReportService:
 
         a = payload["analysis"]
         totals = payload["anomaly_totals"]
+        rp = payload.get("rules_profile")
+        profile_line = ""
+        profile_section = ""
+        if rp:
+            how = "choisi à l'import" if rp.get("mode") == "choisi" else "détecté d'après les colonnes"
+            profile_line = f"<br/>\n<strong>Profil de règles :</strong> {e(rp.get('label'))} ({e(how)})"
+            rows = "".join(
+                f"<tr><td>{e(r.get('label'))}</td>"
+                f"<td>{e('ignorée — ' + r['skipped'] if r.get('skipped') else r.get('count'))}</td></tr>"
+                for r in rp.get("rules") or []
+            )
+            profile_section = (
+                f"<h2>Profil de règles — {e(rp.get('label'))}</h2>"
+                f"<p>{e(rp.get('rules_broken'))} règle(s) métier enfreinte(s) sur {e(rp.get('rules_applied'))} appliquée(s).</p>"
+                "<table><thead><tr><th>Règle / contrôle</th><th>Lignes concernées</th></tr></thead>"
+                f"<tbody>{rows}</tbody></table>"
+            )
         cats = "".join(
             f"<tr><td>{e(k)}</td><td>{e(v)}</td></tr>" for k, v in totals["by_category"].items()
         )
@@ -124,7 +159,8 @@ th{{background:#e8eef8}} .meta{{color:#64748b}}
 <p><strong>Fichier :</strong> {e(a['original_filename'])}<br/>
 <strong>Score :</strong> {e(a['quality_score'])} / 100<br/>
 <strong>SHA-256 :</strong> <code>{e(a['sha256'])}</code><br/>
-<strong>Dimensions :</strong> {e(a['row_count'])} × {e(a['column_count'])}</p>
+<strong>Dimensions :</strong> {e(a['row_count'])} × {e(a['column_count'])}{profile_line}</p>
+{profile_section}
 <h2>Anomalies</h2>
 <p>Total {e(totals['total'])} · Erreurs {e(totals['errors'])} · À vérifier {e(totals['to_verify'])}</p>
 <table><thead><tr><th>Catégorie</th><th>Nombre</th></tr></thead><tbody>{cats}</tbody></table>

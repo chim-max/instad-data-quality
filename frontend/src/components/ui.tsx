@@ -304,6 +304,8 @@ export function categoryLabel(category: string): string {
     incoherence: "Incohérence",
     coherence_summary: "Synthèse cohérence",
     rules_summary: "Règles manuel INSTAD",
+    rule_violation: "Règles métier",
+    profile_summary: "Synthèse profil de règles",
     outlier_iqr: "Atypique (IQR)",
     outlier_iforest: "Atypique (Isolation Forest)",
     outlier_summary: "Synthèse atypiques",

@@ -39,6 +39,7 @@ from app.services.anomaly_service import AnomalyService, DetectedAnomaly
 from app.services.coherence_service import CoherenceService
 from app.services.format_service import FormatService
 from app.services.outlier_service import OutlierService
+from app.services.profile_rules_service import ProfileRulesService
 from app.services.profiling_service import ProfilingService
 from app.services.scoring_service import ScoringService
 from app.services.validation_service import ValidationService
@@ -50,7 +51,14 @@ RESOLVED = {"resolved_by_correction", "value_confirmed", "resolved_row_deleted",
 # Résolutions par décision humaine sans changement de valeur (comptent pour le score).
 HUMAN_CLOSED = {"value_confirmed", "rejected", "approved"}
 LEGACY_STATUS = {"approve": "approved", "reject": "rejected", "ignore": "ignored", "pending": "pending"}
-SUMMARY_CATEGORIES = {"coherence_summary", "validity_summary", "rules_summary", "outlier_summary", "format_summary"}
+SUMMARY_CATEGORIES = {
+    "coherence_summary",
+    "validity_summary",
+    "rules_summary",
+    "outlier_summary",
+    "format_summary",
+    "profile_summary",
+}
 # Contrôles de format : comptent dans la dimension « validité » du score.
 FORMAT_CATEGORIES = {"html_tags", "invalid_date"}
 ROW_LEVEL_CATEGORIES = {"outlier_iforest", "duplicate"}
@@ -70,6 +78,7 @@ RECOUNTED_CATEGORIES = {
     "coherence_summary",
     "rule_violation",
     "rules_summary",
+    "profile_summary",
 }
 # Cartes recalculées, par version de la copie de travail (analyse, fichier, journal).
 _LIVE_CARDS_CACHE: dict[tuple[str, str, float, int], dict[tuple[str, str | None], DetectedAnomaly]] = {}
@@ -170,6 +179,7 @@ class CaseService:
         self.coherence = CoherenceService()
         self.formats = FormatService()
         self.yaml_rules = YamlRulesService()
+        self.profile_rules = ProfileRulesService()
         self.outliers = OutlierService(
             max_if_rows=getattr(settings, "outlier_max_if_rows", 4000),
             n_estimators=getattr(settings, "outlier_n_estimators", 40),
@@ -234,6 +244,7 @@ class CaseService:
         found += self.validation.validate(view, dictionary=dictionary)
         found += self.coherence.detect_all(view)
         found += self.yaml_rules.detect_all(view)
+        found += self.profile_rules.detect_all(view, self.profile_rules.stored_profile(anomalies))
         cards = {
             (det.category, det.column_name): det
             for det in found
@@ -994,6 +1005,7 @@ class CaseService:
         detected: list[DetectedAnomaly] = []
         detected += self.validation.validate(view, dictionary=dictionary)
         detected += self.coherence.detect_all(view)
+        detected += self.profile_rules.detect_all(view, self.profile_rules.stored_profile(self._anomalies(analysis.id)))
         initial_fmt = next(
             (_extra(a) for a in self._anomalies(analysis.id) if a.category == "format_summary"), None
         )
@@ -1010,7 +1022,9 @@ class CaseService:
                 continue
             st = states[a.id].status
             if st in HUMAN_CLOSED:
-                human[a.category] = human.get(a.category, 0) + 1
+                # Profil de règles : compté à part (sa synthèse a ses propres compteurs).
+                key = f"profil:{a.category}" if (a.method or "").startswith("profil_") else a.category
+                human[key] = human.get(key, 0) + 1
             # Lignes supprimées : comptées une seule fois, par deleted_outliers ci-dessous.
             if st in RESOLVED and a.row_index not in deleted:
                 handled[(a.category, a.column_name)] = handled.get((a.category, a.column_name), 0) + 1
@@ -1022,6 +1036,13 @@ class CaseService:
             if det.category == "validity_summary":
                 det.extra["invalid_cells"] = max(
                     0, int(det.extra.get("invalid_cells") or 0) - human.get("invalid_domain", 0)
+                )
+            if det.category == "profile_summary":
+                det.extra["invalid_cells"] = max(
+                    0, int(det.extra.get("invalid_cells") or 0) - human.get("profil:invalid_domain", 0)
+                )
+                det.extra["rules_broken"] = max(
+                    0, int(det.extra.get("rules_broken") or 0) - human.get("profil:rule_violation", 0)
                 )
             if det.category == "format_summary":
                 det.extra["invalid_cells"] = max(
@@ -1287,6 +1308,7 @@ class CaseService:
                         self.validation.validate(view, dictionary=dictionary)
                         + self.coherence.detect_all(view)
                         + self.yaml_rules.detect_all(view)
+                        + self.profile_rules.detect_all(view, self.profile_rules.stored_profile(anomalies))
                     )
                 counts: dict[tuple[str, str | None], int] = {}
                 for det in found:

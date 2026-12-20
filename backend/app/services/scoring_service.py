@@ -63,10 +63,12 @@ class ScoringService:
     def validity_counts(anomalies: list[DetectedAnomaly]) -> tuple[int, int, list[str]]:
         """(cellules invalides, cellules contrôlées, contrôles actifs) de la dimension validité.
 
-        Domaines SPSS (si dictionnaire) + formats (balises HTML, dates invalides).
+        Domaines SPSS (si dictionnaire) + formats (balises HTML, dates invalides)
+        + formats du profil de règles métier, s'il y en a un.
         """
         summary = next((a for a in anomalies if a.category == "validity_summary"), None)
         fmt = next((a for a in anomalies if a.category == "format_summary"), None)
+        prof = next((a for a in anomalies if a.category == "profile_summary"), None)
         checked = 0
         invalid = 0
         parts: list[str] = []
@@ -78,6 +80,10 @@ class ScoringService:
             checked += int((fmt.extra or {}).get("checked_cells") or 0)
             invalid += int((fmt.extra or {}).get("invalid_cells") or 0)
             parts.append("balises HTML et dates")
+        if prof is not None and int((prof.extra or {}).get("checked_cells") or 0) > 0:
+            checked += int((prof.extra or {}).get("checked_cells") or 0)
+            invalid += int((prof.extra or {}).get("invalid_cells") or 0)
+            parts.append(f"formats du profil {(prof.extra or {}).get('profile_label') or ''}".strip())
         return invalid, checked, parts
 
     @staticmethod
@@ -125,12 +131,21 @@ class ScoringService:
         # Piste : pénalité proportionnelle à la part des lignes concernées, avec un plafond.
         _ = profile
         summary = next((a for a in anomalies if a.category == "coherence_summary"), None)
-        if summary is None:
+        prof = next((a for a in anomalies if a.category == "profile_summary"), None)
+        if summary is None and prof is None:
             return weight, "20 points réservés — cohérence non exécutée.", False
-        count = int((summary.extra or {}).get("incoherence_count") or 0)
-        penalty = min(weight, count * 4.0)
+        count = int(((summary.extra or {}) if summary else {}).get("incoherence_count") or 0)
+        broken = int(((prof.extra or {}) if prof else {}).get("rules_broken") or 0)
+        penalty = min(weight, (count + broken) * 4.0)
         score = max(0.0, weight - penalty)
-        return score, f"20 points — {count} règle(s) de cohérence enfreinte(s).", True
+        if prof is None:
+            return score, f"20 points — {count} règle(s) de cohérence enfreinte(s).", True
+        label = (prof.extra or {}).get("profile_label") or "profil"
+        return (
+            score,
+            f"20 points — {count} règle(s) de cohérence + {broken} règle(s) métier du profil {label} enfreinte(s).",
+            True,
+        )
 
     @staticmethod
     def _score_outliers(

@@ -25,9 +25,11 @@ from app.schemas.analysis import (
     DatasetRowsOut,
     DuplicateRow,
     DuplicatesOut,
+    RulesProfileInfo,
     ScoreBreakdown,
     SpssDictionary,
 )
+from app.rules.profiles import resolve_profile
 from app.services.anomaly_service import AnomalyService, detect_id_column
 from app.services.coherence_service import CoherenceService
 from app.services.comparison_service import ComparisonService
@@ -35,6 +37,7 @@ from app.services.correction_service import CorrectionService
 from app.services.file_service import FileService
 from app.services.format_service import FormatService
 from app.services.outlier_service import OutlierService
+from app.services.profile_rules_service import SUMMARY_CATEGORY as PROFILE_SUMMARY, ProfileRulesService
 from app.services.profiling_service import ProfilingService
 from app.services.report_service import ReportService
 from app.services.scoring_service import ScoringService
@@ -72,6 +75,7 @@ class AnalysisService:
         self.coherence = CoherenceService()
         self.formats = FormatService()
         self.yaml_rules = YamlRulesService()
+        self.profile_rules = ProfileRulesService()
         self.outliers = OutlierService(
             max_if_rows=getattr(settings, "outlier_max_if_rows", 4000),
             n_estimators=getattr(settings, "outlier_n_estimators", 40),
@@ -83,7 +87,13 @@ class AnalysisService:
         self.cases = self.corrections.cases
         self.reports = ReportService(settings, db)
 
-    async def create_from_upload(self, upload: UploadFile, id_column: str | None = None) -> AnalysisDetail:
+    async def create_from_upload(
+        self,
+        upload: UploadFile,
+        id_column: str | None = None,
+        rules_profile: str | None = None,
+    ) -> AnalysisDetail:
+        """`rules_profile` : None / « auto » (détection d'après les colonnes), « aucun », ou l'id d'un profil."""
         # 1. Validation (taille, extension, octets magiques, archive xlsx) AVANT toute
         #    lecture par pandas/pyreadstat, puis stockage sous un nom uuid.
         stored = await self.files.save_upload(upload)
@@ -105,7 +115,7 @@ class AnalysisService:
         #    tant que le calcul n'est pas réellement terminé.
         def run() -> _Computed:
             try:
-                return self._compute(stored, id_column)
+                return self._compute(stored, id_column, rules_profile)
             finally:
                 slots.release()
 
@@ -187,7 +197,7 @@ class AnalysisService:
 
         return self._to_detail(analysis, profile, score, preview, columns, anomaly_rows)
 
-    def _compute(self, stored, id_column: str | None) -> _Computed:
+    def _compute(self, stored, id_column: str | None, rules_profile: str | None = None) -> _Computed:
         """Partie purement calculatoire (aucune écriture en base) : exécutée dans un thread."""
         loaded = self.files.load_dataset(stored.working_path)
         df = loaded.dataframe
@@ -206,6 +216,9 @@ class AnalysisService:
         detected.extend(self.coherence.detect_all(df))
         detected.extend(self.formats.detect_all(df))  # balises HTML, dates invalides
         detected.extend(self.yaml_rules.detect_all(df))
+        # Profil de règles métier (ex. journaux de sécurité) : choisi à l'import ou détecté d'après
+        # les colonnes. Aucun profil reconnu → rien n'est ajouté (comportement habituel).
+        detected.extend(self.profile_rules.detect_all(df, resolve_profile(df.columns, rules_profile)))
         # Prefer YAML-guided columns for outliers when configured
         preferred = self.yaml_rules.preferred_iqr_columns()
         excluded = self.yaml_rules.excluded_columns()
@@ -426,6 +439,22 @@ class AnalysisService:
             has_spss_dictionary=dictionary is not None,
             dictionary=dictionary,
             source_format=self._source_format(row),
+            rules_profile=self._rules_profile(row),
+        )
+
+    @staticmethod
+    def _rules_profile(row: Analysis) -> RulesProfileInfo | None:
+        card = next((a for a in row.anomalies or [] if a.category == PROFILE_SUMMARY), None)
+        if card is None or not card.extra_json:
+            return None
+        extra = json.loads(card.extra_json)
+        return RulesProfileInfo(
+            id=str(extra.get("profile")),
+            label=str(extra.get("profile_label") or extra.get("profile")),
+            mode="choisi" if extra.get("mode") == "choisi" else "auto",
+            matched_columns=list(extra.get("matched_columns") or []),
+            rules_applied=int(extra.get("rules_applied") or 0),
+            rules_broken=int(extra.get("rules_broken") or 0),
         )
 
     def _dictionary_from_row(self, row: Analysis) -> SpssDictionary | None:

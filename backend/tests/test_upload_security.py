@@ -271,9 +271,9 @@ def test_analysis_timeout(client, tmp_data_dirs, monkeypatch):
     monkeypatch.setattr(tmp_data_dirs, "analysis_timeout_seconds", 0.2)
     original = analysis_module.AnalysisService._compute
 
-    def slow(self, stored, id_column):
+    def slow(self, stored, *args, **kwargs):
         time.sleep(0.6)
-        return original(self, stored, id_column)
+        return original(self, stored, *args, **kwargs)
 
     monkeypatch.setattr(analysis_module.AnalysisService, "_compute", slow)
     response = _post(client, "ok.csv", _csv_bytes(), mime="text/csv")

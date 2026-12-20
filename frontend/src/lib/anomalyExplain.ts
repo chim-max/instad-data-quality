@@ -41,6 +41,28 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
   const L = ligne(a);
   const val = valeur(a);
 
+  // Profil de règles métier (ex. journaux de sécurité) : explication tirée de la règle elle-même.
+  if (a.method?.startsWith("profil_") && a.category !== "profile_summary") {
+    const profil = extra.profile_label ? String(extra.profile_label) : "de règles";
+    const regle = extra.rule_label ? String(extra.rule_label) : "règle du profil";
+    const message = extra.rule_message ? String(extra.rule_message) : a.explanation;
+    const n = num(extra, "invalid_count");
+    const format = a.category === "invalid_domain";
+    return {
+      pourquoi:
+        a.row_index != null
+          ? `À la ${L}, ${c} vaut « ${val} ». ${message}`
+          : `${n ?? "Plusieurs"} ligne(s) enfreignent la règle « ${regle} ». ${message}`,
+      methode: `Profil « ${profil} » — ${regle}.${a.row_index != null ? ` ${a.explanation}` : ""}`,
+      impact: format
+        ? `Les filtres, regroupements et jointures sur ${c} écarteront ou rattacheront mal ces lignes.`
+        : `Les indicateurs calculés sur ces lignes (délais, gravité, volumes, alertes) seront faussés.`,
+      action: format
+        ? `Corriger ${c} au format attendu d’après la source, ou vider la cellule si la valeur est inconnue.`
+        : `Vérifier la ligne dans la source (SIEM, pare-feu, annuaire) puis corriger la valeur en cause ou confirmer l’exception.`,
+    };
+  }
+
   switch (a.category) {
     case "missing": {
       const n = num(extra, "null_count");

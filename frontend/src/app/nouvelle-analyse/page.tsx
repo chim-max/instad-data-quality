@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { Icon } from "@/components/icons";
 import { Badge, ErrorBlock, InfoBlock, btnSecondary, cardClass, formatBytes } from "@/components/ui";
-import { createAnalysisWithProgress } from "@/lib/api";
+import { createAnalysisWithProgress, listRulesProfiles, type RulesProfileOption } from "@/lib/api";
 
 // Même limite que le serveur (MAX_UPLOAD_MB, 50 Mo par défaut) : refus immédiat côté navigateur.
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -60,9 +60,18 @@ export default function NouvelleAnalysePage() {
   const [uploaded, setUploaded] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Profil de règles métier : « auto » = détecté d'après les colonnes du fichier.
+  const [rulesProfile, setRulesProfile] = useState("auto");
+  const [profiles, setProfiles] = useState<RulesProfileOption[]>([]);
 
   useEffect(() => () => {
     if (timer.current) clearInterval(timer.current);
+  }, []);
+
+  useEffect(() => {
+    listRulesProfiles()
+      .then(setProfiles)
+      .catch(() => setProfiles([])); // sans la liste, la détection automatique reste disponible
   }, []);
 
   const busy = phase !== "idle";
@@ -88,7 +97,7 @@ export default function NouvelleAnalysePage() {
     if (timer.current) clearInterval(timer.current);
     timer.current = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500);
     try {
-      const result = await createAnalysisWithProgress(next, setUploaded, () => setPhase("analyse"));
+      const result = await createAnalysisWithProgress(next, setUploaded, () => setPhase("analyse"), rulesProfile);
       setPhase("redirect");
       // Fichier SPSS : on montre d'abord le dictionnaire conservé (libellés, codes).
       router.push(
@@ -136,6 +145,28 @@ export default function NouvelleAnalysePage() {
           ) : null}
         </div>
 
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
+          <label htmlFor="rules-profile" className="text-label text-on-surface">
+            Profil de règles métier
+          </label>
+          <select
+            id="rules-profile"
+            value={rulesProfile}
+            disabled={busy}
+            onChange={(e) => setRulesProfile(e.target.value)}
+            className="rounded-tile border border-outline-variant bg-surface px-3 py-2 text-body-sm text-on-surface"
+          >
+            <option value="auto">Automatique (d’après les colonnes du fichier)</option>
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+            <option value="aucun">Aucun profil</option>
+          </select>
+          <span className="text-body-sm text-on-surface-variant">À choisir avant de déposer le fichier.</span>
+        </div>
+
         <label
           className={`flex flex-col items-center justify-between gap-4 rounded-card border-2 border-dashed p-6 transition-colors duration-150 sm:flex-row ${
             dragOver ? "border-cta bg-cta-soft" : "border-outline-variant bg-surface-low hover:border-primary"
@@ -179,7 +210,8 @@ export default function NouvelleAnalysePage() {
         <InfoBlock>
           Le fichier original est conservé séparément et ne sera jamais modifié. La colonne identifiant
           (id, identifiant, id_menage…) est détectée automatiquement. Les fichiers SPSS gardent leur
-          dictionnaire (libellés des variables et des codes).
+          dictionnaire (libellés des variables et des codes). Un profil de règles métier (ex. journaux
+          de sécurité) s’active automatiquement quand le fichier contient ses colonnes.
         </InfoBlock>
       </section>
 

@@ -585,6 +585,14 @@ export default function AnalysisDetailPage() {
                       })`
                     : "Aucune détectée",
                 ],
+                [
+                  "Profil de règles",
+                  analysis.rules_profile
+                    ? `${analysis.rules_profile.label} (${
+                        analysis.rules_profile.mode === "choisi" ? "choisi à l’import" : "détecté d’après les colonnes"
+                      })`
+                    : "Aucun",
+                ],
               ].map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1">
                   <dt className="text-label-sm uppercase text-on-surface-variant">{label}</dt>

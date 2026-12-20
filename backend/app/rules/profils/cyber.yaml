@@ -1,0 +1,150 @@
+# Profil de règles métier « Cybersécurité — journaux de sécurité »
+#
+# Un profil = un fichier YAML dans ce dossier. Il s'active :
+#   - automatiquement quand le fichier contient au moins `activation.min_colonnes`
+#     des colonnes de `activation.colonnes` ;
+#   - ou sur choix de l'utilisateur à l'import (« Profil de règles »).
+# Une règle dont une colonne manque dans le fichier est simplement ignorée.
+#
+# regles  → cas « Règles métier » (catégorie rule_violation), une carte par règle.
+# valeurs → contrôles de format, cas « Hors domaine (codes) » (catégorie invalid_domain).
+# Ne jamais y coller de microdonnées — uniquement des règles.
+
+id: cyber
+libelle: "Cybersécurité — journaux de sécurité"
+description: "Journaux SIEM / pare-feu / authentification : chronologie, sévérité, CVSS, IP, ports."
+
+activation:
+  colonnes:
+    - event_time
+    - ingest_time
+    - resolved_time
+    - status
+    - severity
+    - cvss_score
+    - auth_result
+    - failed_attempts
+    - action
+    - bytes_out
+    - dest_ip
+    - protocol
+    - dest_port
+  min_colonnes: 6
+
+regles:
+  - id: ingestion_avant_evenement
+    libelle: "Ingestion antérieure à l'événement"
+    type: date_avant
+    colonne: ingest_time
+    reference: event_time
+    severite: error
+    message: "ingest_time est antérieur à event_time : un journal ne peut pas être ingéré avant que l'événement ait eu lieu."
+
+  - id: resolution_avant_evenement
+    libelle: "Résolution antérieure à l'événement"
+    type: date_avant
+    colonne: resolved_time
+    reference: event_time
+    severite: error
+    message: "resolved_time est antérieur à event_time : un incident ne peut pas être résolu avant d'avoir eu lieu."
+
+  - id: clos_sans_resolution
+    libelle: "Incident CLOSED sans date de résolution"
+    type: requis_si
+    si: {colonne: status, dans: [CLOSED]}
+    colonne: resolved_time
+    signaler: status
+    severite: error
+    message: "status = CLOSED mais resolved_time est vide : un incident clos doit avoir une date de résolution."
+
+  - id: severite_haute_cvss_faible
+    libelle: "Sévérité CRITICAL/HIGH avec CVSS < 4"
+    type: nombre_si
+    si: {colonne: severity, dans: [CRITICAL, HIGH]}
+    colonne: cvss_score
+    inferieur_a: 4
+    signaler: severity
+    severite: to_verify
+    message: "severity CRITICAL ou HIGH alors que cvss_score < 4 (score CVSS « faible »)."
+
+  - id: severite_basse_cvss_eleve
+    libelle: "Sévérité LOW avec CVSS > 7"
+    type: nombre_si
+    si: {colonne: severity, dans: [LOW]}
+    colonne: cvss_score
+    superieur_a: 7
+    severite: to_verify
+    message: "severity LOW alors que cvss_score > 7 (score CVSS « élevé »)."
+
+  - id: succes_apres_echecs
+    libelle: "Authentification SUCCESS après plus de 20 échecs"
+    type: nombre_si
+    si: {colonne: auth_result, dans: [SUCCESS]}
+    colonne: failed_attempts
+    superieur_a: 20
+    signaler: auth_result
+    severite: to_verify
+    message: "auth_result = SUCCESS après plus de 20 tentatives échouées (force brute réussie ou compteur erroné)."
+
+  - id: refus_avec_trafic_sortant
+    libelle: "Action DENY avec plus de 10 Mo sortants"
+    type: nombre_si
+    si: {colonne: action, dans: [DENY]}
+    colonne: bytes_out
+    superieur_a: 10000000
+    severite: error
+    message: "action = DENY alors que bytes_out > 10 000 000 : une connexion refusée ne devrait pas transférer de données."
+
+  - id: destination_hors_reseau_prive
+    libelle: "dest_ip hors des plages privées"
+    type: ip_hors_reseaux
+    colonne: dest_ip
+    reseaux: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+    severite: to_verify
+    message: "dest_ip n'appartient à aucune plage privée (10/8, 172.16/12, 192.168/16)."
+
+  - id: icmp_avec_port
+    libelle: "Protocole ICMP avec un port de destination"
+    type: vide_si
+    si: {colonne: protocol, dans: [ICMP]}
+    colonne: dest_port
+    # Valeurs considérées comme « pas de port » pour ICMP.
+    vides: ["0", "-"]
+    severite: error
+    message: "protocol = ICMP avec un dest_port renseigné : ICMP n'utilise pas de ports."
+
+# Contrôles de format : s'appliquent à toute colonne dont le nom correspond à `colonnes`
+# (expression régulière, sans tenir compte de la casse). Les cellules vides sont ignorées
+# (déjà signalées comme valeurs manquantes).
+valeurs:
+  - id: adresse_ip
+    libelle: "Adresse IPv4 / IPv6 valide"
+    type: ip
+    colonnes: '(^|_)ip($|_)|ip_?addr|address_ip'
+  - id: port
+    libelle: "Port entre 1 et 65535"
+    type: entier
+    min: 1
+    max: 65535
+    colonnes: '(^|_)port$'
+  - id: cve
+    libelle: "Identifiant CVE-AAAA-NNNN+"
+    type: motif
+    motif: '^CVE-\d{4}-\d{4,}$'
+    colonnes: '(^|_)cve($|_)'
+  - id: sha256
+    libelle: "Empreinte SHA-256 (64 caractères hexadécimaux)"
+    type: motif
+    motif: '^[0-9a-fA-F]{64}$'
+    colonnes: 'sha_?256|(^|_)hash($|_)'
+  - id: cvss
+    libelle: "Score CVSS entre 0 et 10"
+    type: nombre
+    min: 0
+    max: 10
+    colonnes: '(^|_)cvss'
+  - id: severite
+    libelle: "Sévérité parmi LOW, MEDIUM, HIGH, CRITICAL"
+    type: liste
+    valeurs: [LOW, MEDIUM, HIGH, CRITICAL]
+    colonnes: '^severity$'

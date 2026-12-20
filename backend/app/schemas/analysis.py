@@ -135,6 +135,27 @@ class SpssDictionary(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class RulesProfileInfo(BaseModel):
+    """Profil de règles métier appliqué à une analyse (ex. « Cybersécurité »)."""
+
+    id: str
+    label: str
+    mode: Literal["auto", "choisi"] = "auto"
+    matched_columns: list[str] = Field(default_factory=list)
+    rules_applied: int = 0
+    rules_broken: int = 0
+
+
+class RulesProfileOption(BaseModel):
+    """Profil proposé à l'import."""
+
+    id: str
+    label: str
+    description: str = ""
+    activation_columns: list[str] = Field(default_factory=list)
+    min_columns: int = 1
+
+
 class AnalysisDetail(AnalysisSummary):
     score: ScoreBreakdown | None = None
     profile: DatasetProfile | None = None
@@ -144,6 +165,8 @@ class AnalysisDetail(AnalysisSummary):
     has_spss_dictionary: bool = False
     dictionary: SpssDictionary | None = None
     source_format: str | None = None
+    # Profil de règles métier appliqué (None = aucun, comportement habituel).
+    rules_profile: RulesProfileInfo | None = None
 
 
 class DatasetRow(BaseModel):
