@@ -211,14 +211,16 @@ class AnalysisService:
             id_column, id_reason = detect_id_column(df)
 
         profile = self.profiling.profile(df)
-        detected = self.anomalies.detect_all(df, id_column=id_column)
+        # Profil de règles métier (ex. journaux de sécurité) : choisi à l'import ou détecté d'après
+        # les colonnes. Aucun profil reconnu → rien n'est ajouté (comportement habituel).
+        active = resolve_profile(df.columns, rules_profile)
+        exempt = self.profile_rules.missing_exempt(df, active)
+        detected = self.anomalies.detect_all(df, id_column=id_column, missing_exempt=exempt)
         detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
         detected.extend(self.coherence.detect_all(df))
         detected.extend(self.formats.detect_all(df))  # balises HTML, dates invalides
         detected.extend(self.yaml_rules.detect_all(df))
-        # Profil de règles métier (ex. journaux de sécurité) : choisi à l'import ou détecté d'après
-        # les colonnes. Aucun profil reconnu → rien n'est ajouté (comportement habituel).
-        detected.extend(self.profile_rules.detect_all(df, resolve_profile(df.columns, rules_profile)))
+        detected.extend(self.profile_rules.detect_all(df, active))
         # Prefer YAML-guided columns for outliers when configured
         preferred = self.yaml_rules.preferred_iqr_columns()
         excluded = self.yaml_rules.excluded_columns()

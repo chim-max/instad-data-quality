@@ -26,6 +26,9 @@ CLEAN = {
     "dest_ip": "192.168.1.10",
     "protocol": "TCP",
     "dest_port": 443,
+    "duration_s": 12.5,
+    "country_src": "DJ",
+    "notes": "",
 }
 
 # Ligne plantée → (règle / contrôle attendu, modifications).
@@ -45,6 +48,12 @@ PLANTED: dict[int, tuple[str, dict]] = {
     13: ("sha256", {"file_sha256": "abc123"}),
     14: ("cvss", {"cvss_score": 11.5}),
     15: ("severite", {"severity": "URGENT"}),
+    16: ("non_negatif", {"duration_s": -3.5}),
+    17: ("pays_iso", {"country_src": "XX"}),
+    18: ("formule", {"notes": '=HYPERLINK("http://x")'}),
+    19: ("severite", {"severity": "LOW "}),  # espace final : signalé, pas retiré
+    23: ("pays_iso", {"country_src": "Djibouti"}),
+    24: ("formule", {"notes": "@SUM(1+1)"}),
 }
 
 
@@ -59,6 +68,9 @@ def cyber_frame(n: int = 30) -> pd.DataFrame:
     rows[20].update({"protocol": "ICMP", "dest_port": ""})
     # IPv6 valide en source : accepté.
     rows[21].update({"src_ip": "2001:db8::1"})
+    # Incident ouvert sans date de résolution, note « - » et nombre négatif en texte : légitimes.
+    rows[22].update({"status": "OPEN", "resolved_time": "", "notes": "-"})
+    rows[25].update({"notes": "-12"})
     return pd.DataFrame(rows)
 
 
@@ -117,7 +129,16 @@ def test_upload_auto_activates_profile_and_reports_it(client, tmp_path):
     rules = {a["extra"]["rule_id"] for a in cards if a["category"] == "rule_violation"}
     assert len(rules) == 9
     formats = {a["column_name"] for a in cards if a["category"] == "invalid_domain"}
-    assert formats == {"src_ip", "dest_port", "cve_id", "file_sha256", "cvss_score", "severity"}
+    assert formats == {
+        "src_ip", "dest_port", "cve_id", "file_sha256", "cvss_score", "severity",
+        "duration_s", "country_src", "notes",
+    }
+    formule = next(a for a in cards if a["category"] == "invalid_domain" and a["column_name"] == "notes")
+    assert "Formule suspecte" in formule["explanation"]
+    # Valeurs manquantes : notes facultative, resolved_time requise seulement si CLOSED.
+    missing = {a["column_name"]: a for a in cards if a["category"] == "missing"}
+    assert "notes" not in missing
+    assert missing["resolved_time"]["extra"]["row_indices"] == [3]
     # Une carte de cellule par cas planté, avec la valeur en cause.
     cell = next(a for a in analysis["anomalies"] if a["row_index"] == 11 and a["column_name"] == "dest_port")
     assert cell["current_value"] == "70000"
@@ -177,3 +198,16 @@ def test_correction_is_recounted_on_working_copy(client, tmp_path):
     assert detail["rules_profile"]["id"] == "cyber"
     score = client.get(f"/api/v1/analyses/{analysis['id']}/score").json()
     assert score["current"]["validity"] >= score["initial"]["validity"]
+
+
+def test_missing_exemptions_follow_the_profile():
+    df = cyber_frame()
+    service = ProfileRulesService()
+    exempt = service.missing_exempt(df, ActiveProfile(get_profile("cyber"), "auto"))
+    assert bool(exempt["notes"].all())
+    assert not exempt["resolved_time"][3] and exempt["resolved_time"][22]  # CLOSED / OPEN
+    assert service.missing_exempt(df, None) == {}
+    # Sans la colonne de condition, resolved_time redevient requise partout.
+    assert "resolved_time" not in service.missing_exempt(
+        df.drop(columns=["status"]), ActiveProfile(get_profile("cyber"), "choisi")
+    )

@@ -8,6 +8,7 @@
 #
 # regles  → cas « Règles métier » (catégorie rule_violation), une carte par règle.
 # valeurs → contrôles de format, cas « Hors domaine (codes) » (catégorie invalid_domain).
+# manquants → cellules vides légitimes (colonnes facultatives, requises sous condition).
 # Ne jamais y coller de microdonnées — uniquement des règles.
 
 id: cyber
@@ -146,5 +147,50 @@ valeurs:
   - id: severite
     libelle: "Sévérité parmi LOW, MEDIUM, HIGH, CRITICAL"
     type: liste
+    # exact : les espaces en début / fin sont signalés (« LOW » suivi d'un espace est refusé).
+    exact: true
     valeurs: [LOW, MEDIUM, HIGH, CRITICAL]
     colonnes: '^severity$'
+  - id: non_negatif
+    libelle: "Volume ou durée positif ou nul"
+    type: nombre
+    min: 0
+    colonnes: '^bytes|^duration'
+  - id: pays_iso
+    libelle: "Code pays ISO 3166-1 alpha-2 (DJ, FR, US…)"
+    type: liste
+    exact: true
+    # Codes officiellement attribués : XX, ZZ (codes « utilisateur »), 99 et les noms (« Djibouti »)
+    # sont refusés.
+    valeurs: [
+      AD, AE, AF, AG, AI, AL, AM, AO, AQ, AR, AS, AT, AU, AW, AX, AZ,
+      BA, BB, BD, BE, BF, BG, BH, BI, BJ, BL, BM, BN, BO, BQ, BR, BS, BT, BV, BW, BY, BZ,
+      CA, CC, CD, CF, CG, CH, CI, CK, CL, CM, CN, CO, CR, CU, CV, CW, CX, CY, CZ,
+      DE, DJ, DK, DM, DO, DZ, EC, EE, EG, EH, ER, ES, ET, FI, FJ, FK, FM, FO, FR,
+      GA, GB, GD, GE, GF, GG, GH, GI, GL, GM, GN, GP, GQ, GR, GS, GT, GU, GW, GY,
+      HK, HM, HN, HR, HT, HU, ID, IE, IL, IM, IN, IO, IQ, IR, IS, IT, JE, JM, JO, JP,
+      KE, KG, KH, KI, KM, KN, KP, KR, KW, KY, KZ, LA, LB, LC, LI, LK, LR, LS, LT, LU, LV, LY,
+      MA, MC, MD, ME, MF, MG, MH, MK, ML, MM, MN, MO, MP, MQ, MR, MS, MT, MU, MV, MW, MX, MY, MZ,
+      NA, NC, NE, NF, NG, NI, NL, "NO", NP, NR, NU, NZ, OM,
+      PA, PE, PF, PG, PH, PK, PL, PM, PN, PR, PS, PT, PW, PY, QA, RE, RO, RS, RU, RW,
+      SA, SB, SC, SD, SE, SG, SH, SI, SJ, SK, SL, SM, SN, SO, SR, SS, ST, SV, SX, SY, SZ,
+      TC, TD, TF, TG, TH, TJ, TK, TL, TM, TN, TO, TR, TT, TV, TW, TZ,
+      UA, UG, UM, US, UY, UZ, VA, VC, VE, VG, VI, VN, VU, WF, WS, YE, YT, ZA, ZM, ZW
+    ]
+    colonnes: '^country'
+  # En dernier : toute colonne de texte qui n'a pas déjà un contrôle de format.
+  - id: formule
+    libelle: "Formule suspecte (=, +, -, @ en tête)"
+    type: formule
+    # Une cellule « =HYPERLINK(…) » s'exécuterait à l'ouverture dans un tableur. Elle est déjà
+    # neutralisée à l'export ; ici, elle est signalée pour qu'un humain la voie.
+    colonnes: '.'
+
+# Valeurs manquantes : cellules vides qui ne sont pas une anomalie dans ce type de fichier.
+#   facultatives → jamais signalées vides ;
+#   requises_si  → signalées vides seulement quand la condition est remplie.
+manquants:
+  facultatives: [notes]
+  requises_si:
+    - colonne: resolved_time
+      si: {colonne: status, dans: [CLOSED]}

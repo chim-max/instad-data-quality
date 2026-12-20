@@ -65,18 +65,30 @@ def detect_id_column(df: pd.DataFrame) -> tuple[str | None, str | None]:
 class AnomalyService:
     """Deterministic detectors for Phase 1. Stubs ready for Phase 2+ rules."""
 
-    def detect_all(self, df: pd.DataFrame, id_column: str | None = None) -> list[DetectedAnomaly]:
+    def detect_all(
+        self,
+        df: pd.DataFrame,
+        id_column: str | None = None,
+        missing_exempt: dict[str, pd.Series] | None = None,
+    ) -> list[DetectedAnomaly]:
         anomalies: list[DetectedAnomaly] = []
-        anomalies.extend(self.detect_missing(df))
+        anomalies.extend(self.detect_missing(df, missing_exempt))
         anomalies.extend(self.detect_duplicate_rows(df))
         if id_column and id_column in df.columns:
             anomalies.extend(self.detect_duplicate_ids(df, id_column))
         return anomalies
 
-    def detect_missing(self, df: pd.DataFrame) -> list[DetectedAnomaly]:
+    def detect_missing(
+        self, df: pd.DataFrame, exempt: dict[str, pd.Series] | None = None
+    ) -> list[DetectedAnomaly]:
+        """Valeurs manquantes par colonne. `exempt` : {colonne: masque} des cellules vides
+        légitimes (profil de règles : colonne facultative, requise seulement sous condition)."""
         results: list[DetectedAnomaly] = []
+        exempt = exempt or {}
         for col in df.columns:
             null_mask = df[col].isna()
+            if str(col) in exempt:
+                null_mask &= ~exempt[str(col)].reindex(df.index, fill_value=False).astype(bool)
             null_indices = df.index[null_mask].tolist()
             if not null_indices:
                 continue

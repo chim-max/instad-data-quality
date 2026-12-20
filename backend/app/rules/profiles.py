@@ -32,6 +32,8 @@ class RulesProfile:
     min_columns: int = 1
     rules: tuple[dict[str, Any], ...] = ()
     value_rules: tuple[dict[str, Any], ...] = ()
+    # Section « manquants » : colonnes facultatives / requises sous condition.
+    missing_rules: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
     source_path: str | None = None
 
     def matched_columns(self, columns: Iterable[object]) -> list[str]:
@@ -61,6 +63,7 @@ def _load(path: Path) -> RulesProfile:
         min_columns=int(activation.get("min_colonnes") or len(cols) or 1),
         rules=tuple(r for r in (data.get("regles") or []) if isinstance(r, dict)),
         value_rules=tuple(r for r in (data.get("valeurs") or []) if isinstance(r, dict)),
+        missing_rules=dict(data.get("manquants") or {}),
         source_path=str(path),
     )
 

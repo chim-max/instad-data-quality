@@ -238,13 +238,16 @@ class CaseService:
             except ValueError:
                 dictionary = None
         found: list[DetectedAnomaly] = []
-        found += self.missing.detect_all(view, analysis.id_column)
+        active = self.profile_rules.stored_profile(anomalies)
+        found += self.missing.detect_all(
+            view, analysis.id_column, missing_exempt=self.profile_rules.missing_exempt(view, active)
+        )
         if fmt is not None:  # anciennes analyses : pas de contrôle de format
             found += self.formats.detect_all(view, date_columns=list(fmt.get("date_columns") or []))
         found += self.validation.validate(view, dictionary=dictionary)
         found += self.coherence.detect_all(view)
         found += self.yaml_rules.detect_all(view)
-        found += self.profile_rules.detect_all(view, self.profile_rules.stored_profile(anomalies))
+        found += self.profile_rules.detect_all(view, active)
         cards = {
             (det.category, det.column_name): det
             for det in found
@@ -671,6 +674,7 @@ class CaseService:
         view = df.iloc[positions]
         view.index = positions
         existing = self._anomalies(analysis.id)
+        active = self.profile_rules.stored_profile(existing)  # cellules vides légitimes du profil
         summary = {a.category: _extra(a) for a in existing if a.row_index is None and a.column_name is None}
         dictionary = None
         if analysis.dictionary_json:
@@ -705,7 +709,7 @@ class CaseService:
             # Détecteurs « ligne par ligne » sur la seule ligne corrigée
             one = df.iloc[[row]]
             candidates: list[DetectedAnomaly] = []
-            candidates += self.missing.detect_missing(one)
+            candidates += self.missing.detect_missing(one, self.profile_rules.missing_exempt(one, active))
             candidates += self.validation.validate(one, dictionary=dictionary)
             candidates += self.coherence.detect_all(one)
             candidates += self.formats.detect_all(one, date_columns=date_cols)

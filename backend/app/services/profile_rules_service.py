@@ -20,6 +20,7 @@ from typing import Any, Iterable
 
 import pandas as pd
 
+from app.core.upload_security import _FORMULA
 from app.rules.profiles import ActiveProfile, RulesProfile, get_profile
 from app.services.anomaly_service import DetectedAnomaly
 
@@ -79,6 +80,36 @@ class ProfileRulesService:
             mode = "choisi" if extra.get("mode") == "choisi" else "auto"
             return ActiveProfile(profile, mode, list(extra.get("matched_columns") or []))
         return None
+
+    # ------------------------------------------------------------------ valeurs manquantes
+    @staticmethod
+    def missing_exempt(df: pd.DataFrame, active: ActiveProfile | None) -> dict[str, pd.Series]:
+        """Cellules vides légitimes selon le profil : {colonne: masque (True = vide non signalé)}.
+
+        Section « manquants » du YAML : `facultatives` (jamais signalées) et `requises_si`
+        (signalées seulement quand la condition est remplie). Sans profil : rien d'exempté.
+        """
+        if active is None:
+            return {}
+        spec = active.profile.missing_rules
+        lookup = {str(c).strip().lower(): c for c in df.columns}
+        exempt: dict[str, pd.Series] = {}
+        for name in spec.get("facultatives") or []:
+            col = lookup.get(str(name).lower())
+            if col is not None:
+                exempt[str(col)] = pd.Series(True, index=df.index)
+        for item in spec.get("requises_si") or []:
+            if not isinstance(item, dict):
+                continue
+            col = lookup.get(str(item.get("colonne") or "").lower())
+            si = item.get("si") or {}
+            cond_col = lookup.get(str(si.get("colonne") or "").lower())
+            if col is None or cond_col is None:
+                continue  # colonne absente : contrôle habituel
+            allowed = {str(v).strip().upper() for v in (si.get("dans") or [])}
+            required = df[cond_col].map(lambda v: not _blank(v) and _text(v).upper() in allowed).astype(bool)
+            exempt[str(col)] = ~required
+        return exempt
 
     # ------------------------------------------------------------------ évaluation
     def evaluate(self, df: pd.DataFrame, profile: RulesProfile) -> list[RuleResult]:
@@ -183,7 +214,13 @@ class ProfileRulesService:
             return lambda v: regex.fullmatch(_text(v)) is not None
         if kind == "liste":
             allowed = {str(x) for x in (rule.get("valeurs") or [])}
+            if rule.get("exact"):  # espaces en début / fin refusés ("LOW " ≠ "LOW")
+                return lambda v: (v if isinstance(v, str) else _text(v)) in allowed
             return lambda v: _text(v) in allowed
+        if kind == "formule":
+            # Même motif que la neutralisation à l'export : =, +, -, @, tabulation… en tête
+            # (un nombre négatif seul n'est pas une formule, ni un « - » seul, valeur bouche-trou).
+            return lambda v: not isinstance(v, str) or len(v.strip()) < 2 or _FORMULA.match(v) is None
         return None
 
     @staticmethod
