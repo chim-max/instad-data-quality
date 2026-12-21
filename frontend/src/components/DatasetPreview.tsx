@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
 import { JustificationDialog } from "@/components/JustificationDialog";
 import { Badge, SectionCard, Spinner, categoryLabel, selectClass } from "@/components/ui";
-import { explainAnomaly } from "@/lib/anomalyExplain";
+import { explainAnomaly, isOutlierCategory, outlierContext, plainExplanation } from "@/lib/anomalyExplain";
 import {
   ROW_GROUP_ORDER,
   RowGroup,
@@ -175,6 +175,40 @@ function shortText(text: string, max = 140): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+const fr = (n: number) => n.toLocaleString("fr-FR");
+const plural = (n: number, one: string, many: string) => `${fr(n)} ${n > 1 ? many : one}`;
+
+/**
+ * Taille réelle d'une catégorie, avec son unité, pour le menu « Mettre en évidence ».
+ * Les cas de cellule ne sont qu'un échantillon (8 par colonne au plus) : les cartes
+ * « colonne entière » donnent le vrai total, comme « Tout sélectionner ».
+ * - Doublons : doublons à supprimer (comme le bouton) et lignes concernées ;
+ * - Isolation Forest : lignes ; autres catégories : cellules.
+ */
+function categorySize(category: string, items: Anomaly[]): { count: number; text: string } {
+  const extraOf = (a: Anomaly) => (a.extra ?? {}) as Record<string, unknown>;
+  const summary = items.find((a) => a.row_index == null);
+  if (category === DUPLICATE) {
+    const rows = Number(summary ? extraOf(summary).duplicate_row_count : NaN);
+    const groups = Number(summary ? extraOf(summary).group_count : NaN);
+    if (Number.isFinite(rows) && Number.isFinite(groups)) {
+      return { count: rows - groups, text: `${plural(rows - groups, "doublon", "doublons")} · ${fr(rows)} lignes` };
+    }
+    const n = items.filter((a) => a.row_index != null).length;
+    return { count: n, text: plural(n, "groupe", "groupes") };
+  }
+  if (category === "outlier_iforest") {
+    const fromCard = Number(summary ? extraOf(summary).invalid_count : NaN);
+    const n = Number.isFinite(fromCard) ? fromCard : new Set(items.map((a) => a.row_index).filter((i) => i != null)).size;
+    return { count: n, text: plural(n, "ligne", "lignes") };
+  }
+  const cards = items.filter((a) => a.row_index == null && a.column_name);
+  const covered = new Set(cards.map((a) => a.column_name as string));
+  let n = cards.reduce((sum, card) => sum + cardCells(card), 0);
+  n += caseReps(items.filter((a) => a.row_index != null && !covered.has(a.column_name ?? "*"))).length;
+  return { count: n, text: plural(n, "cellule", "cellules") };
+}
+
 export function DatasetPreview({
   analysisId,
   columns,
@@ -253,20 +287,27 @@ export function DatasetPreview({
     [firstRows, preview],
   );
 
-  // Options du menu : catégories présentes ayant au moins une ligne repérable, avec leur nombre.
+  // Options du menu : catégories présentes ayant au moins une ligne repérable, avec leur taille
+  // réelle et son unité (cellules, lignes, doublons) : mêmes chiffres que « Tout sélectionner ».
   const options = useMemo(() => {
-    const counts = new Map<string, number>();
-    let total = 0;
+    const byCategory = new Map<string, Anomaly[]>();
     for (const a of anomalies) {
-      if (rowsOf(a).length === 0) continue;
-      counts.set(a.category, (counts.get(a.category) ?? 0) + 1);
-      total += 1;
+      if (!byCategory.has(a.category)) byCategory.set(a.category, []);
+      byCategory.get(a.category)?.push(a);
     }
-    const list = [...counts.entries()]
-      .map(([value, count]) => ({ value, label: `${categoryLabel(value)} (${count})` }))
+    const sizes = new Map<string, { count: number; text: string }>();
+    for (const [category, items] of byCategory) {
+      if (!items.some((a) => rowsOf(a).length > 0)) continue;
+      sizes.set(category, categorySize(category, items));
+    }
+    const list = [...sizes.entries()]
+      .map(([value, size]) => ({ value, label: `${categoryLabel(value)} (${size.text})` }))
       .sort((x, y) => x.label.localeCompare(y.label, "fr"));
-    return { list, total };
+    return { list, sizes, total: list.length };
   }, [anomalies]);
+
+  /** Textes des atypiques en français courant (infobulles des lignes). */
+  const outlierCtx = useMemo(() => outlierContext(anomalies), [anomalies]);
 
   // Carte « ligne → marquage », construite une seule fois par sélection / statuts.
   const marks = useMemo(() => {
@@ -291,13 +332,15 @@ export function DatasetPreview({
           mark.cells.set(a.column_name, prev ? stronger(prev, group) : group);
         }
         if (a.row_index === idx) mark.own.push(a);
-        if (mark.explanations.length < 3 && !mark.explanations.includes(a.explanation)) {
-          mark.explanations.push(a.explanation);
+        // Atypiques : texte court complet (jamais tronqué) ; autres : texte du détecteur abrégé.
+        const text = isOutlierCategory(a.category) ? plainExplanation(a, outlierCtx) : shortText(a.explanation);
+        if (mark.explanations.length < 3 && !mark.explanations.includes(text)) {
+          mark.explanations.push(text);
         }
       }
     }
     return map;
-  }, [anomalies, selected]);
+  }, [anomalies, selected, outlierCtx]);
 
   const affected = useMemo(() => [...marks.keys()].sort((a, b) => a - b), [marks]);
   const affectedKey = affected.slice(0, MAX_ROWS).join(",");
@@ -884,6 +927,8 @@ export function DatasetPreview({
   }
 
   const totalDupRows = dups ? dups.total_to_remove + dups.total_groups : 0;
+  /** Taille réelle de la catégorie choisie (même chiffre que le menu). */
+  const categoryTotal = highlightOn && selected !== ALL ? (options.sizes.get(selected) ?? null) : null;
   const withActions = obviousMode;
   const brief = (obviousMode || dupMode) && scope?.example ? explainAnomaly(scope.example) : null;
   const pendingRows = useMemo(
@@ -912,7 +957,9 @@ export function DatasetPreview({
                 {opt.label}
               </option>
             ))}
-            {options.total > 0 ? <option value={ALL}>Toutes les anomalies ({options.total})</option> : null}
+            {options.total > 0 ? (
+              <option value={ALL}>Toutes les anomalies ({plural(options.total, "type", "types")})</option>
+            ) : null}
           </select>
         </label>
       }
@@ -929,10 +976,18 @@ export function DatasetPreview({
               ) : (
                 <span className="inline-flex items-center gap-2">
                   <span className="h-3 w-3 rounded-sm bg-danger" aria-hidden="true" />
-                  Lignes concernées : <strong className="tabular-nums">{affected.length}</strong>
+                  Lignes affichables : <strong className="tabular-nums">{fr(affected.length)}</strong>
                   <span className="text-on-surface-variant">
-                    · en attente : <strong className="tabular-nums text-on-surface">{pendingRows}</strong>
+                    · en attente : <strong className="tabular-nums text-on-surface">{fr(pendingRows)}</strong>
                   </span>
+                  {categoryTotal != null && categoryTotal.count > affected.length ? (
+                    <span
+                      className="text-on-surface-variant"
+                      title="Les lignes détaillées ne sont qu’un échantillon par colonne ; « Tout sélectionner » traite la catégorie entière."
+                    >
+                      · {categoryTotal.text} signalé(e)s au total
+                    </span>
+                  ) : null}
                 </span>
               )}
               {!onlyAffected && !dupMode ? (
@@ -1143,7 +1198,7 @@ export function DatasetPreview({
                 <tr
                   key={idx}
                   id={`dataset-row-${idx}`}
-                  title={mark ? mark.explanations.map((t) => shortText(t)).join("\n") || undefined : undefined}
+                  title={mark ? mark.explanations.join("\n") || undefined : undefined}
                   className={`border-t border-outline-variant transition-colors duration-300 ${
                     style ? style.row : "hover:bg-surface-low"
                   } ${flashing ? "outline outline-2 outline-cta animate-pulse" : ""}`}

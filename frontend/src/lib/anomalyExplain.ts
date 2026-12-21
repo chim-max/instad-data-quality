@@ -197,71 +197,41 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
       };
     }
 
+    // Textes sans jargon : seuils, multiples d'IQR, z robuste et scores sont dans « Détails techniques ».
     case "outlier_iqr": {
-      const low = num(extra, "low");
-      const high = num(extra, "high");
-      const q1 = num(extra, "q1");
-      const q3 = num(extra, "q3");
-      const n = num(extra, "invalid_count");
-      const bornes =
-        low != null && high != null
-          ? `[${low.toFixed(2)} ; ${high.toFixed(2)}]`
-          : "l’intervalle IQR";
       if (a.row_index != null) {
         return {
-          pourquoi: `À la ${L}, ${c} = « ${val} » sort de ${bornes}. Ce n’est pas forcément une erreur : cas rare possible, mais à contrôler (saisie 999, unité fausse, etc.).`,
-          methode: `IQR univarié sur ${c}${
-            q1 != null && q3 != null
-              ? ` (Q1=${q1.toFixed(2)}, Q3=${q3.toFixed(2)}, seuil ±1,5×IQR)`
-              : " (seuil ±1,5×IQR)"
-          }.`,
-          impact: `Cette seule valeur peut tirer la moyenne / le total de ${c} si elle est erronée.`,
-          action: `Classe « à vérifier » : confirmer « ${val} » pour ${L}/${c} auprès de la source, puis corriger ou conserver avec justification.`,
+          pourquoi: `À la ${L}, ${c} = « ${val} » est très éloignée des autres valeurs de la colonne. Ce n’est pas forcément une erreur : un cas réel rare est possible, mais une faute de frappe (zéro en trop, mauvaise unité) aussi.`,
+          methode: `On regarde entre quelles valeurs se trouvent la plupart des données de ${c}, puis on signale celles qui en sont très loin (méthode IQR).`,
+          impact: `Si elle est fausse, cette seule valeur peut fausser la moyenne ou le total de ${c}.`,
+          action: `Vérifier « ${val} » auprès de la source, puis corriger, ou conserver avec une justification.`,
         };
       }
       return {
-        pourquoi: `Sur ${c}, ${n ?? "plusieurs"} valeur(s) sont hors ${bornes}. Le prototype les signale sans les condamner automatiquement.`,
-        methode: `Distribution empirique de ${c} → Q1/Q3 → bornes IQR.`,
-        impact: `Les statistiques descriptives de ${c} sont sensibles à ces extrêmes.`,
-        action: `Passer en revue les lignes signalées pour ${c} ; valider humainement chaque cas.`,
+        pourquoi: `Certaines valeurs de ${c} sont très éloignées des autres. Elles sont signalées pour être vérifiées, pas condamnées.`,
+        methode: `On regarde entre quelles valeurs se trouvent la plupart des données de ${c}, puis on signale celles qui en sont très loin (méthode IQR).`,
+        impact: `Les moyennes et totaux de ${c} sont sensibles à ces valeurs extrêmes.`,
+        action: `Passer en revue les lignes signalées pour ${c} et décider au cas par cas.`,
       };
     }
 
     case "outlier_iforest": {
-      const features = strList(extra, "features", 8);
-      const score = num(extra, "score");
-      const drivers = Array.isArray(extra.top_drivers)
-        ? (extra.top_drivers as { feature?: string; value?: number; z?: number }[])
-            .slice(0, 3)
-            .map((d) =>
-              d.feature
-                ? `${d.feature}=${d.value}${d.z != null ? ` (z≈${Number(d.z).toFixed(2)})` : ""}`
-                : "",
-            )
-            .filter(Boolean)
-            .join(" ; ")
-        : "";
+      const names = driverColumns(extra);
       if (a.row_index != null) {
         return {
-          pourquoi: `La ${L} a un profil multivarié inhabituel${
-            score != null ? ` (score Isolation Forest = ${score.toFixed(3)})` : ""
-          }. Chaque variable peut sembler « normale », mais la combinaison est rare.`,
-          methode: `Isolation Forest sur [${features || "variables numériques"}]${
-            drivers ? `. Principaux écarts : ${drivers}` : ""
+          pourquoi: `Prise colonne par colonne, chaque valeur de la ${L} peut sembler normale, mais leur combinaison ne ressemble presque à aucune autre ligne.`,
+          methode: `Un modèle compare chaque ligne à toutes les autres en regardant plusieurs colonnes à la fois (méthode Isolation Forest)${
+            names.length ? ` ; ici, l’écart vient surtout de ${names.slice(0, 3).join(", ")}` : ""
           }.`,
-          impact: `Dossier potentiellement aberrant pour l’analyse croisée — ou profil rare légitime (réfugié, grand ménage, etc.).`,
-          action: `Ne jamais corriger sur ce seul signal. Ouvrir ${L}, contrôler les variables citées, puis décider.`,
+          impact: `Ligne possiblement erronée pour les analyses croisées, ou profil rare mais légitime.`,
+          action: `Ne pas corriger sur ce seul signal : ouvrir la ${L}, contrôler les colonnes citées, puis décider.`,
         };
       }
       return {
-        pourquoi: `${num(extra, "invalid_count") ?? "Des"} ligne(s) sont isolées dans l’espace multidimensionnel (${
-          features || "plusieurs variables"
-        }).`,
-        methode: `Isolation Forest (contamination≈5 %)${
-          extra.sampled ? `, sur échantillon de ${String(extra.sample_size)} lignes` : ""
-        }.`,
-        impact: `Aide à repérer des dossiers « étranges » sans règle métier écrite — faux positifs possibles.`,
-        action: `Traiter chaque ligne listée en « à vérifier » avec un agent humain.`,
+        pourquoi: `${num(extra, "invalid_count") ?? "Des"} ligne(s) ressemblent très peu aux autres quand on regarde plusieurs colonnes ensemble.`,
+        methode: `Un modèle compare chaque ligne à toutes les autres en regardant plusieurs colonnes à la fois (méthode Isolation Forest).`,
+        impact: `Aide à repérer des lignes « étranges » sans règle écrite ; certaines peuvent être des cas réels rares.`,
+        action: `Traiter chaque ligne listée « à vérifier », avec un agent humain.`,
       };
     }
 
@@ -328,4 +298,210 @@ export function actionLabel(action: string): string {
   if (action === "correct") return "Corriger (après validation)";
   if (action === "ignore") return "Ignorer (si justifié)";
   return "Vérifier";
+}
+
+/* ------------------------------------------------------------------------- */
+/* Atypiques (IQR, Isolation Forest) : texte court en français courant        */
+/* ------------------------------------------------------------------------- */
+
+/** Contrôles de domaine : s'ils signalent aussi la cellule, l'atypique est « probablement une erreur ». */
+const DOMAIN_CATEGORIES: ReadonlySet<string> = new Set(["invalid_domain"]);
+
+type Driver = { column?: string; value?: number; typical?: number; robust_z?: number; contribution_pct?: number; direction?: string };
+
+function drivers(extra: Record<string, unknown>): Driver[] {
+  return Array.isArray(extra.drivers) ? (extra.drivers as Driver[]).filter((d) => d && d.column) : [];
+}
+
+/** Colonnes qui expliquent le plus l'écart d'une ligne Isolation Forest (ordre du backend). */
+function driverColumns(extra: Record<string, unknown>): string[] {
+  return drivers(extra).map((d) => String(d.column));
+}
+
+/** Nombre lisible en français : 24 838 ; 4,5 ; 0,35. */
+export function formatNumber(v: number): string {
+  const digits = Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 1 ? 1 : 2;
+  return v.toLocaleString("fr-FR", { maximumFractionDigits: digits });
+}
+
+function cellValue(a: Anomaly): string {
+  const raw = a.current_value;
+  if (raw == null || raw === "") return "(vide)";
+  const n = Number(raw);
+  return Number.isFinite(n) && String(raw).trim() !== "" ? formatNumber(n) : String(raw);
+}
+
+/**
+ * « La plupart sont entre A et B » : bornes de la zone habituelle, ramenées aux valeurs
+ * réellement observées. Pas de borne basse négative quand la colonne est positive
+ * (ports, comptages, montants) : elle est alors remplacée par 0.
+ */
+function usualRange(extra: Record<string, unknown>, columnCard?: Anomaly, domain?: DomainBounds): string | null {
+  const low = num(extra, "low");
+  const high = num(extra, "high");
+  if (low == null || high == null) return null;
+  const cardExtra = (columnCard?.extra ?? extra) as Record<string, unknown>;
+  const profile = (cardExtra.profile ?? {}) as Record<string, unknown>;
+  const min = num(profile, "min");
+  const max = num(profile, "max");
+  const q1 = num(cardExtra, "q1") ?? num(profile, "q1");
+  let from: number | null = min != null ? Math.max(low, min) : low;
+  let to = max != null ? Math.min(high, max) : high;
+  // Domaine connu (profil de règles) : jamais « entre 0 et 14 » pour un score ≤ 10.
+  if (domain?.max != null) to = Math.min(to, domain.max);
+  if (domain?.min != null) from = Math.max(from, domain.min);
+  if (from > to) from = to;
+  if (from < 0 && (q1 == null || q1 >= 0)) from = q1 == null ? null : 0;
+  return from == null
+    ? `la plupart ne dépassent pas ${formatNumber(to)}`
+    : `la plupart sont entre ${formatNumber(from)} et ${formatNumber(to)}`;
+}
+
+/** Contexte utile au texte : autres anomalies de l'analyse (carte « colonne », contrôles de domaine). */
+export type OutlierContext = {
+  /** Carte « colonne entière » IQR par colonne. */
+  iqrCards: Map<string, Anomaly>;
+  /** Cellules « ligne|colonne » signalées par un contrôle de domaine. */
+  domainCells: Set<string>;
+  /** Bornes du domaine par colonne (contrôles de format du profil : port ≤ 65535, CVSS ≤ 10…). */
+  domainBounds: Map<string, DomainBounds>;
+};
+
+export type DomainBounds = { min?: number; max?: number };
+
+export function outlierContext(all: Anomaly[]): OutlierContext {
+  const iqrCards = new Map<string, Anomaly>();
+  const domainCells = new Set<string>();
+  const domainBounds = new Map<string, DomainBounds>();
+  for (const a of all) {
+    if (a.category === "profile_summary" && Array.isArray(a.extra?.rules)) {
+      for (const r of a.extra.rules as Record<string, unknown>[]) {
+        if (r?.kind !== "valeur" || typeof r.column !== "string") continue;
+        const min = typeof r.min === "number" ? r.min : undefined;
+        const max = typeof r.max === "number" ? r.max : undefined;
+        if (min == null && max == null) continue;
+        const prev = domainBounds.get(r.column) ?? {};
+        domainBounds.set(r.column, {
+          min: min == null ? prev.min : prev.min == null ? min : Math.max(prev.min, min),
+          max: max == null ? prev.max : prev.max == null ? max : Math.min(prev.max, max),
+        });
+      }
+    }
+    if (a.category === "outlier_iqr" && a.row_index == null && a.column_name) iqrCards.set(a.column_name, a);
+    if (DOMAIN_CATEGORIES.has(a.category) && a.row_index != null && a.column_name) {
+      domainCells.add(`${a.row_index}|${a.column_name}`);
+    }
+  }
+  return { iqrCards, domainCells, domainBounds };
+}
+
+export const isOutlierCategory = (category: string): boolean =>
+  category === "outlier_iqr" || category === "outlier_iforest";
+
+/**
+ * Explication affichée : une ou deux phrases sans jargon pour les atypiques, le texte du
+ * détecteur pour les autres catégories (inchangé).
+ */
+export function plainExplanation(a: Anomaly, ctx?: OutlierContext): string {
+  const extra = (a.extra ?? {}) as Record<string, unknown>;
+  if (a.category === "outlier_iqr") {
+    const range = usualRange(
+      extra,
+      a.column_name ? ctx?.iqrCards.get(a.column_name) : undefined,
+      a.column_name ? ctx?.domainBounds.get(a.column_name) : undefined,
+    );
+    const usual = range ? ` (${range})` : "";
+    if (a.row_index != null) {
+      const bigger = extra.side !== "basse";
+      const strong = extra.level === "extreme" ? "bien plus" : "plus";
+      const domain =
+        (a.case_detectors ?? []).some((d) => DOMAIN_CATEGORIES.has(d.category)) ||
+        Boolean(a.column_name && ctx?.domainCells.has(`${a.row_index}|${a.column_name}`));
+      return (
+        `Ligne ${a.row_index + 1} · ${a.column_name ?? "?"} = ${cellValue(a)}. ` +
+        `Cette valeur est ${strong} ${bigger ? "grande" : "petite"} que les autres de la colonne${usual}. ` +
+        (domain ? "Elle est aussi hors du domaine autorisé : probablement une erreur." : "À vérifier.")
+      );
+    }
+    const n = num(extra, "invalid_count");
+    const lows = num(extra, "low_count") ?? 0;
+    const highs = num(extra, "high_count") ?? 0;
+    const sens = lows === 0 ? "bien plus grandes" : highs === 0 ? "bien plus petites" : "bien plus grandes ou plus petites";
+    return (
+      `Colonne ${a.column_name ?? "?"} : ${n != null ? n.toLocaleString("fr-FR") : "plusieurs"} valeur(s) sont ${sens} ` +
+      `que les autres${usual}. Ce n’est pas forcément une erreur : à vérifier ligne par ligne.`
+    );
+  }
+  if (a.category === "outlier_iforest") {
+    const names = driverColumns(extra).slice(0, 2);
+    const surtout = names.length ? ` (surtout ${names.join(" et ")})` : "";
+    if (a.row_index != null) {
+      const confirmed = names.find((c) => ctx?.domainCells.has(`${a.row_index}|${c}`));
+      return (
+        `Ligne ${a.row_index + 1}. Cette ligne ressemble très peu aux autres quand on regarde plusieurs colonnes ` +
+        `ensemble${surtout}. ` +
+        (confirmed
+          ? `La valeur de ${confirmed} est aussi hors du domaine autorisé : probablement une erreur.`
+          : "Aucune valeur n’est forcément fausse seule, mais la combinaison est très rare. À vérifier.")
+      );
+    }
+    const n = num(extra, "invalid_count");
+    return (
+      `${n != null ? n.toLocaleString("fr-FR") : "Des"} ligne(s) ressemblent très peu aux autres quand on regarde ` +
+      `plusieurs colonnes ensemble. Aucune valeur n’est forcément fausse seule, mais ces combinaisons sont très ` +
+      `rares. À vérifier ligne par ligne.`
+    );
+  }
+  return a.explanation;
+}
+
+/** « Détails techniques » d'un atypique : seuils, multiples d'IQR, z robuste, scores, texte du détecteur. */
+export function technicalDetails(a: Anomaly): [string, string][] {
+  const extra = (a.extra ?? {}) as Record<string, unknown>;
+  const rows: [string, string][] = [];
+  const add = (label: string, v: number | null, digits = 2) => {
+    if (v != null) rows.push([label, v.toLocaleString("fr-FR", { maximumFractionDigits: digits })]);
+  };
+  if (a.category === "outlier_iqr") {
+    const low = num(extra, "low");
+    const high = num(extra, "high");
+    if (low != null && high != null) {
+      rows.push(["Seuils IQR (Q1 − 1,5×IQR ; Q3 + 1,5×IQR)", `[${formatNumber(low)} ; ${formatNumber(high)}]`]);
+    }
+    add("Distance au seuil (multiples de l’IQR)", num(extra, "iqr_distance"));
+    add("z robuste", num(extra, "robust_z"));
+    add("Médiane", num(extra, "median"));
+    add("Q1", num(extra, "q1"));
+    add("Q3", num(extra, "q3"));
+    add("IQR", num(extra, "iqr"));
+    add("Valeurs très atypiques (au-delà de Q ± 3×IQR)", num(extra, "extreme_count"), 0);
+    if (extra.level) rows.push(["Niveau", extra.level === "extreme" ? "très atypique (au-delà de 3×IQR)" : "atypique"]);
+    if (extra.scale) rows.push(["Échelle", extra.scale === "log" ? "logarithmique (colonne très asymétrique)" : "linéaire"]);
+  }
+  if (a.category === "outlier_iforest") {
+    add("Score Isolation Forest", num(extra, "score"), 3);
+    add("Seuil du score", num(extra, "score_threshold"), 3);
+    if (extra.priority) rows.push(["Priorité", String(extra.priority)]);
+    const list = drivers(extra);
+    if (list.length) {
+      rows.push([
+        "Colonnes qui expliquent l’écart",
+        list
+          .map(
+            (d) =>
+              `${d.column} = ${d.value != null ? formatNumber(d.value) : "?"} (habituel ${
+                d.typical != null ? formatNumber(d.typical) : "?"
+              }, z robuste ${d.robust_z != null ? formatNumber(d.robust_z) : "?"}, ${
+                d.contribution_pct != null ? formatNumber(d.contribution_pct) : "?"
+              } % de l’écart)`,
+          )
+          .join(" ; "),
+      ]);
+    }
+    if (Array.isArray(extra.features) && a.row_index == null) {
+      rows.push(["Colonnes utilisées", (extra.features as unknown[]).map(String).join(", ")]);
+    }
+  }
+  rows.push(["Texte du détecteur", a.explanation]);
+  return rows;
 }

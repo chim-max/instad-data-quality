@@ -287,6 +287,10 @@ class ProfileRulesService:
                 }
             )
             if res.kind == "valeur":
+                # Bornes du domaine (affichage seulement : « la plupart sont entre A et B »).
+                for key in ("min", "max"):
+                    if isinstance(rule.get(key), (int, float)):
+                        per_rule[-1][key] = rule[key]
                 checked += res.checked
                 invalid += len(res.rows)
             if res.skipped or not res.rows or res.column is None:

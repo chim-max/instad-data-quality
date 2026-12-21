@@ -59,7 +59,14 @@ import {
 } from "@/lib/caseStatus";
 import { isJudgmentCategory } from "@/lib/decisionKinds";
 import { notifyDecisionsChanged, useDecisionsSync } from "@/lib/decisionSync";
-import { actionLabel, explainAnomaly } from "@/lib/anomalyExplain";
+import {
+  actionLabel,
+  explainAnomaly,
+  isOutlierCategory,
+  outlierContext,
+  plainExplanation,
+  technicalDetails,
+} from "@/lib/anomalyExplain";
 
 const SECTIONS = [
   { id: "section-a", letter: "A", label: "Identité du fichier" },
@@ -213,7 +220,7 @@ export default function AnalysisDetailPage() {
   /** Clic sur une carte de la section F : défile jusqu'à la ligne du tableau et la fait clignoter. */
   function jumpToRow(event: React.MouseEvent, anomaly: Anomaly) {
     const target = event.target as HTMLElement;
-    if (target.closest("button, a, input, textarea, select, label")) return;
+    if (target.closest("button, a, input, textarea, select, label, summary, details")) return;
     if (anomaly.row_index == null) return;
     const row = document.getElementById(`dataset-row-${anomaly.row_index}`);
     if (!row) {
@@ -255,9 +262,13 @@ export default function AnalysisDetailPage() {
   const counters = useMemo(() => {
     const list = allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? []);
     const pending = list.filter((a) => isOpen(a.status ?? "pending"));
+    const caseKey = (a: Anomaly) => a.case_id ?? `card:${a.id}`;
+    const errors = list.filter((a) => a.severity === "error");
     return {
       pending: changes ? changes.cases.pending : pending.length,
-      pendingErrors: pending.filter((a) => a.severity === "error").length,
+      // Erreurs certaines comptées par cas (une cellule signalée deux fois = un cas).
+      pendingErrors: new Set(pending.filter((a) => a.severity === "error").map(caseKey)).size,
+      errorCases: new Set(errors.map(caseKey)).size,
       decided: changes ? changes.cases.treated : list.length - pending.length,
       total: changes ? changes.cases.total : list.length,
     };
@@ -411,15 +422,45 @@ export default function AnalysisDetailPage() {
     return () => observer.disconnect();
   }, [analysis]);
 
-  const missingCells = useMemo(() => {
-    if (!analysis?.profile) return 0;
-    return Object.values(analysis.profile.missing_by_column).reduce((a, b) => a + b, 0);
-  }, [analysis]);
+  /** Liste complète si elle est chargée, sinon celle du détail. */
+  const everyAnomaly = useMemo(
+    () => (allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? [])),
+    [allAnomalies, analysis],
+  );
 
-  const missingColumns = useMemo(() => {
-    if (!analysis?.profile) return 0;
-    return Object.values(analysis.profile.missing_by_column).filter((n) => n > 0).length;
-  }, [analysis]);
+  /**
+   * Section D « Cellules manquantes ». Sans profil de règles : toutes les cellules vides du fichier.
+   * Avec un profil : seulement celles que le contrôle signale (cartes « colonne entière ») ; les
+   * vides légitimes du profil (ex. notes, resolved_time hors CLOSED) sont indiqués à part.
+   */
+  const missing = useMemo(() => {
+    const byColumn = analysis?.profile?.missing_by_column ?? {};
+    const all = Object.values(byColumn).reduce((a, b) => a + b, 0);
+    const allColumns = Object.values(byColumn).filter((n) => n > 0).length;
+    if (!analysis?.rules_profile) return { cells: all, columns: allColumns, legit: 0 };
+    let cells = 0;
+    let columns = 0;
+    for (const a of everyAnomaly) {
+      if (a.category !== "missing" || a.row_index != null || !a.column_name) continue;
+      const n = Number((a.extra as Record<string, unknown> | undefined)?.null_count ?? 0);
+      if (n > 0) {
+        cells += n;
+        columns += 1;
+      }
+    }
+    return { cells, columns, legit: Math.max(0, all - cells) };
+  }, [analysis, everyAnomaly]);
+
+  /** Section D « Lignes en doublon » : doublons à supprimer (comme le bouton E) et lignes concernées. */
+  const duplicates = useMemo(() => {
+    const rows = analysis?.profile?.duplicate_row_count ?? 0;
+    const card = everyAnomaly.find((a) => a.category === "duplicate" && a.row_index == null);
+    const groups = Number((card?.extra as Record<string, unknown> | undefined)?.group_count ?? NaN);
+    return { rows, extra: Number.isFinite(groups) ? Math.max(0, rows - groups) : null };
+  }, [analysis, everyAnomaly]);
+
+  /** Contexte des textes d'atypiques (carte « colonne » IQR, cellules hors domaine). */
+  const outlierCtx = useMemo(() => outlierContext(everyAnomaly), [everyAnomaly]);
 
   // Filtre de statut commun avec la page Validation : En attente / Résolus / Rejetés / Ignorés / Tous.
   const visibleAnomalies = useMemo(() => {
@@ -431,6 +472,7 @@ export default function AnalysisDetailPage() {
       if (!term) return true;
       const haystack = [
         a.explanation,
+        isOutlierCategory(a.category) ? plainExplanation(a, outlierCtx) : "",
         a.column_name ?? "",
         a.method ?? "",
         a.row_index != null ? `ligne ${a.row_index + 1}` : "",
@@ -440,7 +482,7 @@ export default function AnalysisDetailPage() {
         .toLowerCase();
       return haystack.includes(term);
     });
-  }, [anomalies, severity, search, statusFilter, statusById]);
+  }, [anomalies, severity, search, statusFilter, statusById, outlierCtx]);
 
   const fileType = analysis
     ? analysis.source_format === "sav" || analysis.original_filename.toLowerCase().endsWith(".sav")
@@ -543,9 +585,9 @@ export default function AnalysisDetailPage() {
                   {s.id === "section-f" ? (
                     <span
                       className="rounded-full bg-danger-container px-2 py-0.5 text-label-sm tabular-nums text-on-danger-container"
-                      title="Anomalies en attente de décision"
+                      title="Cas à juger en attente dans la liste F (atypiques, incohérences, règles métier, hors domaine…). Les doublons, valeurs manquantes, balises HTML et dates se traitent dans E."
                     >
-                      {counters.pending}
+                      {listCounts.pending.toLocaleString("fr-FR")} cas
                     </span>
                   ) : null}
                 </a>
@@ -695,10 +737,21 @@ export default function AnalysisDetailPage() {
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
                 <div>
                   <p className="text-body text-on-surface">Cellules manquantes</p>
-                  <p className="text-body-sm text-on-surface-variant">{missingColumns} colonne(s) concernée(s)</p>
+                  <p className="text-body-sm text-on-surface-variant">
+                    {missing.columns} colonne(s) concernée(s)
+                    {missing.legit > 0 ? (
+                      <span
+                        className="tabular-nums"
+                        title={`Cellules vides normales pour le profil « ${analysis.rules_profile?.label ?? ""} » (colonnes facultatives, ou requises seulement sous condition) : non signalées, non comptées dans la complétude.`}
+                      >
+                        {" "}
+                        · + {missing.legit.toLocaleString("fr-FR")} vides légitimes (profil)
+                      </span>
+                    ) : null}
+                  </p>
                 </div>
-                <span className={`text-label tabular-nums ${missingCells > 0 ? "text-danger" : "text-success"}`}>
-                  {missingCells} cellule{missingCells > 1 ? "s" : ""}
+                <span className={`text-label tabular-nums ${missing.cells > 0 ? "text-danger" : "text-success"}`}>
+                  {missing.cells.toLocaleString("fr-FR")} cellule{missing.cells > 1 ? "s" : ""}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
@@ -708,28 +761,35 @@ export default function AnalysisDetailPage() {
                     {analysis.profile?.duplicate_row_pct ?? 0} % du fichier
                   </p>
                 </div>
-                <span
-                  className={`text-label tabular-nums ${(analysis.profile?.duplicate_row_count ?? 0) > 0 ? "text-danger" : "text-success"}`}
-                >
-                  {analysis.profile?.duplicate_row_count ?? 0} détecté(s)
+                <span className={`text-label tabular-nums ${duplicates.rows > 0 ? "text-danger" : "text-success"}`}>
+                  {duplicates.extra != null
+                    ? `${duplicates.extra.toLocaleString("fr-FR")} doublon(s) (${duplicates.rows.toLocaleString("fr-FR")} lignes concernées)`
+                    : `${duplicates.rows.toLocaleString("fr-FR")} ligne(s) concernée(s)`}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
                 <div>
-                  <p className="text-body text-on-surface">Anomalies listées</p>
-                  <p className="text-body-sm tabular-nums text-on-surface-variant">
-                    {counters.decided} cas traité(s) sur {counters.total}
+                  <p className="text-body text-on-surface">Cas à traiter (toutes catégories, E et F)</p>
+                  <p
+                    className="text-body-sm tabular-nums text-on-surface-variant"
+                    title="Un cas = une cellule détaillée, une ligne, ou une carte « colonne entière ». La liste F n’en montre que les cas à juger."
+                  >
+                    {counters.decided.toLocaleString("fr-FR")} cas traité(s) sur {counters.total.toLocaleString("fr-FR")}
                   </p>
                 </div>
-                <span className="text-label tabular-nums text-primary">{counters.pending} cas en attente</span>
+                <span className="text-label tabular-nums text-primary">
+                  {counters.pending.toLocaleString("fr-FR")} cas en attente
+                </span>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
                 <div>
                   <p className="text-body text-on-surface">Erreurs certaines</p>
-                  <p className="text-body-sm tabular-nums text-on-surface-variant">sur {analysis.error_count} au total</p>
+                  <p className="text-body-sm tabular-nums text-on-surface-variant">
+                    sur {counters.errorCases.toLocaleString("fr-FR")} cas au total
+                  </p>
                 </div>
                 <span className={`text-label tabular-nums ${counters.pendingErrors > 0 ? "text-danger" : "text-success"}`}>
-                  {counters.pendingErrors} en attente
+                  {counters.pendingErrors.toLocaleString("fr-FR")} cas en attente
                 </span>
               </div>
             </div>
@@ -754,8 +814,8 @@ export default function AnalysisDetailPage() {
               <div className="flex flex-col gap-1">
                 <h2 className="text-headline text-primary">F. Liste des anomalies</h2>
                 <p className="text-body tabular-nums text-on-surface-variant">
-                  {visibleAnomalies.length} anomalie(s) affichée(s) · {listCounts.pending.toLocaleString("fr-FR")} cas à
-                  juger en attente
+                  {visibleAnomalies.length.toLocaleString("fr-FR")} carte(s) affichée(s) ·{" "}
+                  {listCounts.pending.toLocaleString("fr-FR")} cas à juger en attente
                 </p>
                 <p className="text-body-sm text-on-surface-variant">
                   Atypiques, incohérences et autres cas à juger. Doublons, valeurs manquantes, balises HTML et
@@ -889,7 +949,22 @@ export default function AnalysisDetailPage() {
                       </button>
                     </header>
 
-                    <p className="text-body text-pretty text-on-surface">{anomaly.explanation}</p>
+                    <p className="text-body text-pretty text-on-surface">{plainExplanation(anomaly, outlierCtx)}</p>
+                    {isOutlierCategory(anomaly.category) ? (
+                      <details className="group rounded-tile border border-outline-variant bg-surface-low px-4 py-2 text-body-sm">
+                        <summary className="cursor-pointer select-none text-label-sm text-on-surface-variant hover:text-primary">
+                          Détails techniques
+                        </summary>
+                        <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
+                          {technicalDetails(anomaly).map(([label, value]) => (
+                            <div key={label} className="contents">
+                              <dt className="text-on-surface-variant">{label}</dt>
+                              <dd className="break-words font-mono text-mono-sm text-on-surface">{value}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </details>
+                    ) : null}
 
                     {others.length > 0 || anomaly.resolved_via || anomaly.stale_decision ? (
                       <div className="flex flex-wrap items-center gap-2 text-body-sm text-on-surface-variant">
