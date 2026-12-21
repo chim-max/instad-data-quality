@@ -111,6 +111,19 @@ class ProfileRulesService:
             exempt[str(col)] = ~required
         return exempt
 
+    def completeness_profile(self, profile: Any, df: pd.DataFrame, active: ActiveProfile | None) -> Any:
+        """Copie du profil de données pour le score de complétude : les cellules vides légitimes
+        du profil de règles n'y comptent plus comme manquantes (le profil affiché est inchangé)."""
+        exempt = self.missing_exempt(df, active)
+        if not exempt:
+            return profile
+        missing = dict(profile.missing_by_column)
+        for col, mask in exempt.items():
+            if col in missing:
+                legit = int((df[col].isna() & mask.reindex(df.index, fill_value=False).astype(bool)).sum())
+                missing[col] = max(0, missing[col] - legit)
+        return profile.model_copy(update={"missing_by_column": missing})
+
     # ------------------------------------------------------------------ évaluation
     def evaluate(self, df: pd.DataFrame, profile: RulesProfile) -> list[RuleResult]:
         lookup = {str(c).strip().lower(): str(c) for c in df.columns}

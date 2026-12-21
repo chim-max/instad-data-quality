@@ -87,6 +87,15 @@ regles:
     severite: to_verify
     message: "auth_result = SUCCESS après plus de 20 tentatives échouées (force brute réussie ou compteur erroné)."
 
+  - id: tentatives_echouees_elevees
+    libelle: "Plus de 100 tentatives échouées"
+    type: nombre_si
+    colonne: failed_attempts
+    # Seuil réglable. Toute valeur de auth_result (SUCCESS ou non) : force brute en cours ou compteur erroné.
+    superieur_a: 100
+    severite: to_verify
+    message: "failed_attempts > 100 : force brute probable (ou compteur erroné), quel que soit auth_result."
+
   - id: refus_avec_trafic_sortant
     libelle: "Action DENY avec plus de 10 Mo sortants"
     type: nombre_si

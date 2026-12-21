@@ -228,7 +228,8 @@ class AnalysisService:
         if preferred:
             numeric_hint = [c for c in preferred if c in df.columns and c not in excluded]
         detected.extend(self.outliers.detect_all(df, columns=numeric_hint, exclude=excluded))
-        score = self.scoring.compute(profile, detected)
+        # Complétude : cellules vides légitimes du profil de règles (ex. notes) non comptées.
+        score = self.scoring.compute(self.profile_rules.completeness_profile(profile, df, active), detected)
         preview = self.profiling.preview(df)
         columns = [str(c) for c in df.columns]
         return (loaded, profile, detected, score, preview, columns, id_column, id_reason)

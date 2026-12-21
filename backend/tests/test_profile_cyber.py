@@ -54,6 +54,7 @@ PLANTED: dict[int, tuple[str, dict]] = {
     19: ("severite", {"severity": "LOW "}),  # espace final : signalé, pas retiré
     23: ("pays_iso", {"country_src": "Djibouti"}),
     24: ("formule", {"notes": "@SUM(1+1)"}),
+    26: ("tentatives_echouees_elevees", {"failed_attempts": 250}),  # auth_result FAILURE
 }
 
 
@@ -123,11 +124,11 @@ def test_upload_auto_activates_profile_and_reports_it(client, tmp_path):
     analysis = response.json()["analysis"]
     assert analysis["rules_profile"]["id"] == "cyber"
     assert analysis["rules_profile"]["mode"] == "auto"
-    assert analysis["rules_profile"]["rules_broken"] == 9
+    assert analysis["rules_profile"]["rules_broken"] == 10
 
     cards = [a for a in analysis["anomalies"] if a["row_index"] is None]
     rules = {a["extra"]["rule_id"] for a in cards if a["category"] == "rule_violation"}
-    assert len(rules) == 9
+    assert len(rules) == 10
     formats = {a["column_name"] for a in cards if a["category"] == "invalid_domain"}
     assert formats == {
         "src_ip", "dest_port", "cve_id", "file_sha256", "cvss_score", "severity",
@@ -211,3 +212,18 @@ def test_missing_exemptions_follow_the_profile():
     assert "resolved_time" not in service.missing_exempt(
         df.drop(columns=["status"]), ActiveProfile(get_profile("cyber"), "choisi")
     )
+
+
+def test_completeness_ignores_legitimate_empties():
+    df = cyber_frame()
+    service = ProfileRulesService()
+    from app.core.config import get_settings
+    from app.services.profiling_service import ProfilingService
+
+    raw = ProfilingService(get_settings()).profile(df.replace("", None))
+    adjusted = service.completeness_profile(raw, df.replace("", None), ActiveProfile(get_profile("cyber"), "auto"))
+    assert raw.missing_by_column["notes"] > 0 and adjusted.missing_by_column["notes"] == 0
+    # resolved_time : vide ligne 3 (CLOSED, compté) et ligne 22 (OPEN, non compté).
+    assert raw.missing_by_column["resolved_time"] == 2 and adjusted.missing_by_column["resolved_time"] == 1
+    assert raw.missing_by_column["dest_port"] == adjusted.missing_by_column["dest_port"] == 1
+    assert service.completeness_profile(raw, df, None) is raw
