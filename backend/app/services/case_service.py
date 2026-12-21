@@ -1074,7 +1074,7 @@ class CaseService:
                 )
             )
         active = self.profile_rules.stored_profile(anomalies)
-        return self.scoring.compute(self.profile_rules.completeness_profile(profile, view, active), detected)
+        return self.profile_rules.score(self.scoring, profile, view, active, detected)
 
 
     # ============================================================ résumé / remise à zéro

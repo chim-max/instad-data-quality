@@ -146,6 +146,7 @@ def test_upload_auto_activates_profile_and_reports_it(client, tmp_path):
     # Score : formats dans la validité, règles enfreintes dans la cohérence.
     assert analysis["score"]["notes"]["validity_status"] == "active"
     assert "Cybersécurité" in analysis["score"]["notes"]["coherence"]
+    assert "Cellules vides légitimes du profil « Cybersécurité" in analysis["score"]["notes"]["completeness"]
 
     html = client.get(f"/api/v1/analyses/{analysis['id']}/report", params={"format": "html"})
     assert html.status_code == 200
@@ -174,6 +175,7 @@ def test_other_files_are_unchanged(client, tmp_path):
     assert analysis["rules_profile"] is None
     assert not any(a["category"] in {"rule_violation", "profile_summary"} for a in analysis["anomalies"])
     assert "profil" not in analysis["score"]["notes"]["coherence"]
+    assert "profil" not in analysis["score"]["notes"]["completeness"]
     assert "profil" not in analysis["score"]["notes"]["validity"]
     profiles = client.get("/api/v1/analyses/rules-profiles").json()
     assert [p["id"] for p in profiles] == ["cyber"]

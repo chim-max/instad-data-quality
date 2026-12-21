@@ -124,6 +124,17 @@ class ProfileRulesService:
                 missing[col] = max(0, missing[col] - legit)
         return profile.model_copy(update={"missing_by_column": missing})
 
+    def score(self, scoring: Any, profile: Any, df: pd.DataFrame, active: ActiveProfile | None, detected: list) -> Any:
+        """Score sur 100, complétude sans les cellules vides légitimes du profil (indiqué dans la note)."""
+        adjusted = self.completeness_profile(profile, df, active)
+        result = scoring.compute(adjusted, detected)
+        excluded = sum(profile.missing_by_column.values()) - sum(adjusted.missing_by_column.values())
+        if active is not None and excluded > 0:
+            result.notes["completeness"] += (
+                f" Cellules vides légitimes du profil « {active.profile.label} » exclues : {excluded}."
+            )
+        return result
+
     # ------------------------------------------------------------------ évaluation
     def evaluate(self, df: pd.DataFrame, profile: RulesProfile) -> list[RuleResult]:
         lookup = {str(c).strip().lower(): str(c) for c in df.columns}
