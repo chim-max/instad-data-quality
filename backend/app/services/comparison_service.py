@@ -230,6 +230,20 @@ class ComparisonService:
         return str(value)
 
     # ================================================================== comparaison
+    @staticmethod
+    def _structure_check(analysis: Analysis) -> dict[str, Any]:
+        """Même avertissement que la section C : structure du fichier douteuse."""
+        from app.services.structure_service import assess_structure
+
+        columns: list[str] = []
+        if analysis.profile_json:
+            try:
+                columns = [c["name"] for c in json.loads(analysis.profile_json).get("columns", [])]
+            except (ValueError, KeyError, TypeError):
+                columns = []
+        structure = json.loads(analysis.structure_json) if analysis.structure_json else None
+        return assess_structure(structure, columns)
+
     def compare(self, analysis: Analysis, cells_offset: int = 0, cells_limit: int = 50) -> dict[str, Any]:
         before = self.snapshot(analysis)
         df, deleted = self.working.effective(analysis)
@@ -272,6 +286,7 @@ class ComparisonService:
         return {
             "analysis_id": analysis.id,
             "original_filename": analysis.original_filename,
+            "structure_check": self._structure_check(analysis),
             "sha256": analysis.sha256,
             "snapshot_approximate": bool(before.get("approximate")),
             "live": counts["pending"] > 0,

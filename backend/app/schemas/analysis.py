@@ -172,6 +172,13 @@ class FileStructure(BaseModel):
     rewritten: bool = False
 
 
+class StructureCheck(BaseModel):
+    """« Structure du fichier à vérifier » : aucun niveau de qualité n'est annoncé dans ce cas."""
+
+    doubtful: bool = False
+    reasons: list[str] = Field(default_factory=list)
+
+
 class RawPreviewRow(BaseModel):
     row: int
     cells: list[Any] = Field(default_factory=list)
@@ -217,6 +224,7 @@ class AnalysisDetail(AnalysisSummary):
     rules_profile: RulesProfileInfo | None = None
     # Lecture du fichier (feuille, en-tête) ; None pour les analyses antérieures et les .sav.
     structure: FileStructure | None = None
+    structure_check: StructureCheck = Field(default_factory=StructureCheck)
 
 
 class DatasetRow(BaseModel):

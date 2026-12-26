@@ -533,6 +533,8 @@ export default function AnalysisDetailPage() {
   const initialScore = analysis.score;
   const score = currentScore ?? initialScore;
   const scoreChanged = Boolean(currentScore && initialScore && currentScore.total !== initialScore.total);
+  // Lecture du fichier douteuse (colonnes sans nom, en-tête incertain…) : pas de niveau de qualité.
+  const structureDoubt = Boolean(analysis?.structure_check?.doubtful);
   const chipBase = "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-label-sm transition-colors";
   const chipOn = "bg-primary text-on-primary";
   const chipOff = "border border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container";
@@ -688,17 +690,41 @@ export default function AnalysisDetailPage() {
             title={scoreChanged ? "C. Score de qualité (après décisions)" : "C. Score de qualité"}
             action={
               score ? (
-                <Badge tone={scoreTone(score.total)}>
-                  {score.total >= 80 ? "Niveau satisfaisant" : score.total >= 60 ? "Niveau à surveiller" : "Niveau insuffisant"}
-                </Badge>
+                structureDoubt ? (
+                  <Badge tone="warning" icon="alert">
+                    Structure du fichier à vérifier
+                  </Badge>
+                ) : (
+                  <Badge tone={scoreTone(score.total)}>
+                    {score.total >= 80 ? "Niveau satisfaisant" : score.total >= 60 ? "Niveau à surveiller" : "Niveau insuffisant"}
+                  </Badge>
+                )
               ) : null
             }
           >
+            {score && structureDoubt ? (
+              <div
+                role="note"
+                className="flex flex-col gap-2 rounded-tile border border-warning/40 bg-warning-container px-4 py-3 text-body-sm text-on-warning-container"
+              >
+                <p>
+                  <strong>Structure du fichier à vérifier.</strong> Le score ci-dessous est calculé sur ce qui a été
+                  lu, mais il ne dit rien de la qualité tant que la lecture du fichier n’est pas confirmée :
+                </p>
+                <ul className="list-disc pl-5">
+                  {analysis.structure_check?.reasons.map((r) => <li key={r}>{r}</li>)}
+                </ul>
+                <p>
+                  Relancez une <Link href="/nouvelle-analyse" className="underline">nouvelle analyse</Link> en
+                  choisissant la feuille et la ligne d’en-tête.
+                </p>
+              </div>
+            ) : null}
             {score ? (
               <>
                 <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-12">
                   <div className="flex flex-col items-center justify-center gap-2 md:col-span-5">
-                    <ScoreGauge score={score.total} />
+                    <ScoreGauge score={score.total} neutral={structureDoubt} />
                     {scoreChanged && initialScore ? (
                       <p className="text-body-sm tabular-nums text-on-surface-variant">
                         Score initial : {Math.round(initialScore.total * 10) / 10} / 100

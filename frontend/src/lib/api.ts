@@ -158,6 +158,12 @@ export interface FileStructure {
   rewritten: boolean;
 }
 
+/** « Structure du fichier à vérifier » : aucun niveau de qualité n'est annoncé dans ce cas. */
+export interface StructureCheck {
+  doubtful: boolean;
+  reasons: string[];
+}
+
 export interface SheetInspection {
   name: string | null;
   header_row: number | null;
@@ -186,6 +192,7 @@ export interface AnalysisDetail extends AnalysisSummary {
   rules_profile?: RulesProfileInfo | null;
   /** Lecture du fichier ; absent pour les analyses antérieures et les fichiers SPSS. */
   structure?: FileStructure | null;
+  structure_check?: StructureCheck | null;
 }
 
 export interface AnalysisCreateResponse {
@@ -714,6 +721,7 @@ export interface ChangedCell {
 export interface Comparison {
   analysis_id: string;
   original_filename: string;
+  structure_check?: StructureCheck | null;
   sha256: string;
   /** Instantané reconstruit pour une analyse ancienne : « Avant » approximatif. */
   snapshot_approximate: boolean;

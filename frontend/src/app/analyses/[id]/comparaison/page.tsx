@@ -172,6 +172,23 @@ export default function ComparaisonPage() {
         )}
       </InfoBlock>
 
+      {data.structure_check?.doubtful ? (
+        <div
+          role="note"
+          className="flex flex-col gap-2 rounded-tile border border-warning/40 bg-warning-container px-4 py-3 text-body-sm text-on-warning-container"
+        >
+          <p>
+            <strong>Structure du fichier à vérifier.</strong> Les scores avant / après sont calculés sur ce qui a été
+            lu ; ils ne disent rien de la qualité tant que la lecture du fichier n’est pas confirmée.
+          </p>
+          <ul className="list-disc pl-5">
+            {data.structure_check.reasons.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       {/* A. Résumé */}
       <SectionCard
         id="section-a"

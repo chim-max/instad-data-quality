@@ -362,6 +362,51 @@ def _csv_raw_preview(source: Path | bytes) -> list[dict[str, Any]]:
     ]
 
 
+# ---------------------------------------------------------------------------- avertissement
+
+UNNAMED_LIMIT = 0.30  # au-delà de 30 % de colonnes sans nom, la lecture est douteuse
+
+
+def assess_structure(structure: dict[str, Any] | None, columns: list[str]) -> dict[str, Any]:
+    """« Structure du fichier à vérifier » : colonnes sans nom, en-tête incertain, mauvaise feuille.
+
+    Fonctionne aussi sans `structure` (analyses antérieures) : seuls les noms « Unnamed » comptent.
+    """
+    reasons: list[str] = []
+    structure = structure or {}
+    names = [str(c) for c in columns]
+    unnamed = {n for n in names if n.startswith("Unnamed:")} | set(structure.get("unnamed_columns") or [])
+    unnamed &= set(names)
+    if names and len(unnamed) / len(names) > UNNAMED_LIMIT:
+        reasons.append(
+            f"{len(unnamed)} colonne(s) sur {len(names)} sans nom ({round(100 * len(unnamed) / len(names))} %) : "
+            "la ligne d'en-tête n'est probablement pas la bonne."
+        )
+    if structure.get("header_confidence") == "faible" and structure.get("header_mode") != "choisie":
+        reasons.append(f"Ligne d'en-tête incertaine (ligne {structure.get('header_row')}).")
+    sheets = structure.get("sheets") or []
+    current = structure.get("sheet_name")
+    if structure.get("sheet_mode") != "choisie" and current and len(sheets) > 1:
+        mine = next((s for s in sheets if s.get("name") == current), None)
+        bigger = max(
+            (s for s in sheets if s.get("name") != current),
+            key=lambda s: (s.get("data_rows") or 0) * (s.get("columns") or 0),
+            default=None,
+        )
+        if (
+            mine is not None
+            and bigger is not None
+            and (mine.get("columns") or 0) < 2
+            and (bigger.get("data_rows") or 0) * (bigger.get("columns") or 0)
+            > (mine.get("data_rows") or 0) * (mine.get("columns") or 0)
+        ):
+            reasons.append(
+                f"La feuille « {current} » ne contient que {mine.get('columns') or 0} colonne(s), "
+                f"alors que la feuille « {bigger.get('name')} » contient un tableau plus grand."
+            )
+    return {"doubtful": bool(reasons), "reasons": reasons}
+
+
 # ---------------------------------------------------------------------------- API du service
 
 

@@ -206,11 +206,18 @@ export function InfoBlock({ children, tone = "primary" }: { children: React.Reac
 }
 
 /** Jauge circulaire du score (0–100). */
-export function ScoreGauge({ score }: { score: number }) {
+/** `neutral` : score sans couleur de niveau (ex. structure du fichier à vérifier). */
+export function ScoreGauge({ score, neutral = false }: { score: number; neutral?: boolean }) {
   const r = 68;
   const circumference = 2 * Math.PI * r;
   const pct = Math.max(0, Math.min(100, score)) / 100;
-  const color = score >= 80 ? "text-success" : score >= 60 ? "text-warning" : "text-danger";
+  const color = neutral
+    ? "text-outline"
+    : score >= 80
+      ? "text-success"
+      : score >= 60
+        ? "text-warning"
+        : "text-danger";
   return (
     <div className="relative flex h-44 w-44 items-center justify-center">
       <svg className="h-44 w-44 -rotate-90" viewBox="0 0 160 160" aria-hidden="true">

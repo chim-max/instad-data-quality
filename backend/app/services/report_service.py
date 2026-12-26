@@ -73,6 +73,8 @@ class ReportService:
                 "created_at": analysis.created_at.isoformat() if analysis.created_at else None,
             },
             "rules_profile": rules_profile,
+            # « Structure du fichier à vérifier » : le score n'est alors pas un niveau de qualité.
+            "structure_check": self._structure_check(analysis),
             "score_detail": json.loads(analysis.score_detail_json) if analysis.score_detail_json else None,
             "anomaly_totals": {
                 "total": len(anomalies),
@@ -109,6 +111,19 @@ class ReportService:
         return path
 
     @staticmethod
+    def _structure_check(analysis: Analysis) -> dict:
+        from app.services.structure_service import assess_structure
+
+        columns: list[str] = []
+        if analysis.profile_json:
+            try:
+                columns = [c["name"] for c in json.loads(analysis.profile_json).get("columns", [])]
+            except (ValueError, KeyError, TypeError):
+                columns = []
+        structure = json.loads(analysis.structure_json) if analysis.structure_json else None
+        return assess_structure(structure, columns)
+
+    @staticmethod
     def _to_html(payload: dict) -> str:
         # Toute valeur venant des données ou de l'utilisateur (nom de fichier, catégories,
         # auteurs des décisions) est échappée : aucun HTML/JavaScript injecté ne s'exécute.
@@ -119,6 +134,14 @@ class ReportService:
         totals = payload["anomaly_totals"]
         rp = payload.get("rules_profile")
         profile_line = ""
+        check = payload.get("structure_check") or {}
+        structure_note = ""
+        if check.get("doubtful"):
+            reasons = "".join(f"<li>{e(r)}</li>" for r in check.get("reasons") or [])
+            structure_note = (
+                ' — <strong style="color:#9a5b00">Structure du fichier à vérifier</strong> '
+                "(aucun niveau de qualité annoncé)<ul>" + reasons + "</ul>"
+            )
         profile_section = ""
         if rp:
             how = "choisi à l'import" if rp.get("mode") == "choisi" else "détecté d'après les colonnes"
@@ -157,7 +180,7 @@ th{{background:#e8eef8}} .meta{{color:#64748b}}
 <h1>Rapport d’anomalies — INSTAD Data Quality AI</h1>
 <p class="meta">{e(payload['generated_at'])} · v{e(payload['version'])}</p>
 <p><strong>Fichier :</strong> {e(a['original_filename'])}<br/>
-<strong>Score :</strong> {e(a['quality_score'])} / 100<br/>
+<strong>Score :</strong> {e(a['quality_score'])} / 100{structure_note}<br/>
 <strong>SHA-256 :</strong> <code>{e(a['sha256'])}</code><br/>
 <strong>Dimensions :</strong> {e(a['row_count'])} × {e(a['column_count'])}{profile_line}</p>
 {profile_section}

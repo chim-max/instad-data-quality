@@ -26,6 +26,7 @@ from app.schemas.analysis import (
     DuplicateRow,
     DuplicatesOut,
     FileStructure,
+    StructureCheck,
     RulesProfileInfo,
     ScoreBreakdown,
     SpssDictionary,
@@ -43,7 +44,7 @@ from app.services.profiling_service import ProfilingService
 from app.services.report_service import ReportService
 from app.services.scoring_service import ScoringService
 from app.services.spss_service import SpssService
-from app.services.structure_service import StructureService
+from app.services.structure_service import StructureService, assess_structure
 from app.services.validation_service import ValidationService
 from app.services.working_copy_service import WorkingCopyService
 from app.services.yaml_rules_service import YamlRulesService
@@ -468,6 +469,9 @@ class AnalysisService:
             source_format=self._source_format(row),
             rules_profile=self._rules_profile(row),
             structure=self._structure(row),
+            structure_check=StructureCheck.model_validate(
+                assess_structure(json.loads(row.structure_json) if row.structure_json else None, columns)
+            ),
         )
 
     @staticmethod
