@@ -12,7 +12,7 @@ import {
   fieldLabel,
   selectClass,
 } from "@/components/ui";
-import { AnalysisSummary, listAnalyses, reportUrl } from "@/lib/api";
+import { AnalysisSummary, analysisLabel, listAnalyses, reportUrl } from "@/lib/api";
 
 export default function RapportPage() {
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
@@ -57,7 +57,7 @@ export default function RapportPage() {
           >
             {analyses.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.original_filename} · {a.quality_score ?? "—"} / 100
+                {analysisLabel(a)} · {a.quality_score ?? "—"} / 100
               </option>
             ))}
           </select>

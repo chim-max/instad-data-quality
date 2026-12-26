@@ -29,6 +29,7 @@ import {
 } from "@/components/ui";
 import {
   Comparison,
+  analysisLabel,
   comparisonReportUrl,
   correctedFileUrl,
   downloadFile,
@@ -152,7 +153,7 @@ export default function ComparaisonPage() {
   return (
     <AppShell
       title="Comparaison avant / après"
-      subtitle={`${data.original_filename} — première analyse face à l’état actuel. L’original reste intact.`}
+      subtitle={`${analysisLabel(data)} — première analyse face à l’état actuel. L’original reste intact.`}
       actions={<FlowSteps analysisId={id} current="comparison" />}
     >
       {error ? <ErrorBlock message={error} /> : null}

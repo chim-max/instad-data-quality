@@ -123,6 +123,18 @@ export interface AnalysisSummary {
   sheet_name?: string | null;
 }
 
+/**
+ * Libellé d'une analyse : « classeur — feuille » pour une feuille de classeur multi-feuilles,
+ * sinon le nom du fichier seul (fichiers uniques, CSV, SAV : affichage inchangé).
+ */
+export function analysisLabel(a: {
+  original_filename: string;
+  workbook_id?: string | null;
+  sheet_name?: string | null;
+}): string {
+  return a.workbook_id && a.sheet_name ? `${a.original_filename} — ${a.sheet_name}` : a.original_filename;
+}
+
 export interface RulesProfileInfo {
   id: string;
   label: string;
@@ -825,6 +837,9 @@ export interface ChangedCell {
 export interface Comparison {
   analysis_id: string;
   original_filename: string;
+  /** Classeur multi-feuilles : null pour un fichier analysé seul. */
+  workbook_id?: string | null;
+  sheet_name?: string | null;
   structure_check?: StructureCheck | null;
   sha256: string;
   /** Instantané reconstruit pour une analyse ancienne : « Avant » approximatif. */

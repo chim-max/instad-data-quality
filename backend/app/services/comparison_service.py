@@ -39,6 +39,16 @@ from app.services.anomaly_service import DetectedAnomaly
 from app.services.scoring_service import ScoringService
 from app.services.working_copy_service import cached_working_frame
 
+
+def workbook_sheet(analysis: Analysis) -> str | None:
+    """Nom de la feuille pour une analyse issue d'un classeur multi-feuilles ; None pour un fichier seul."""
+    if not analysis.workbook_id or not analysis.structure_json:
+        return None
+    try:
+        return json.loads(analysis.structure_json).get("sheet_name")
+    except ValueError:
+        return None
+
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_VERSION = 1
@@ -283,9 +293,12 @@ class ComparisonService:
         initial_cells = self._initial_validity_cells(anomalies)
         validity_before = score_before.get("validity_cells") or initial_cells
         validity_after = (after["score"] or {}).get("validity_cells") or initial_cells
+        sheet = workbook_sheet(analysis)
         return {
             "analysis_id": analysis.id,
             "original_filename": analysis.original_filename,
+            # Classeur multi-feuilles seulement : un fichier seul garde exactement les mêmes champs.
+            **({"workbook_id": analysis.workbook_id, "sheet_name": sheet} if sheet else {}),
             "structure_check": self._structure_check(analysis),
             "sha256": analysis.sha256,
             "snapshot_approximate": bool(before.get("approximate")),
@@ -366,6 +379,7 @@ class ComparisonService:
         rows: list[list[Any]] = [
             ["Rapport de comparaison avant / après — Data Trust"],
             ["Fichier", data["original_filename"]],
+            *([["Feuille", data["sheet_name"]]] if data.get("sheet_name") else []),
             ["SHA-256 de l'original", data["sha256"]],
             ["Généré le", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")],
             ["État", "Vue en cours : des cas restent à traiter" if data["live"] else "Tous les cas sont traités"],

@@ -18,7 +18,7 @@ import {
   theadClass,
   trClass,
 } from "@/components/ui";
-import { AnalysisSummary, listAnalyses } from "@/lib/api";
+import { AnalysisSummary, analysisLabel, listAnalyses } from "@/lib/api";
 
 function fileIcon(name: string) {
   const lower = name.toLowerCase();
@@ -128,7 +128,7 @@ export default function DashboardPage() {
                             <span className="text-on-surface-variant">
                               <Icon name={fileIcon(item.original_filename)} />
                             </span>
-                            <span className="text-body font-medium">{item.original_filename}</span>
+                            <span className="text-body font-medium">{analysisLabel(item)}</span>
                           </div>
                         </td>
                         <td className={`${tdClass} px-6 py-4 text-body tabular-nums text-on-surface-variant`}>

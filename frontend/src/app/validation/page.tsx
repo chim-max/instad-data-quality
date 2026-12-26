@@ -26,6 +26,7 @@ import {
   AnalysisSummary,
   Anomaly,
   ChangesSummary,
+  analysisLabel,
   applyCorrections,
   createDecision,
   getAnomalies,
@@ -287,7 +288,7 @@ function ValidationPageInner() {
         >
           {analyses.map((a) => (
             <option key={a.id} value={a.id}>
-              {a.original_filename} · score {a.quality_score ?? "—"} · {a.anomaly_count} anomalies
+              {analysisLabel(a)} · score {a.quality_score ?? "—"} · {a.anomaly_count} anomalies
             </option>
           ))}
         </select>

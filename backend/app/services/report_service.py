@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.models.analysis import Analysis, Anomaly, Decision
+from app.services.comparison_service import workbook_sheet
 
 
 class ReportService:
@@ -99,6 +100,11 @@ class ReportService:
                 "Les microdonnées individuelles ne sont pas incluses dans ce rapport.",
             ],
         }
+        # Classeur multi-feuilles seulement : le rapport d'un fichier seul reste identique.
+        sheet = workbook_sheet(analysis)
+        if sheet:
+            payload["analysis"]["workbook_id"] = analysis.workbook_id
+            payload["analysis"]["sheet_name"] = sheet
 
         self.settings.exports_dir.mkdir(parents=True, exist_ok=True)
         if fmt == "html":
@@ -132,6 +138,7 @@ class ReportService:
 
         a = payload["analysis"]
         totals = payload["anomaly_totals"]
+        sheet_line = f"<br/>\n<strong>Feuille :</strong> {e(a['sheet_name'])}" if a.get("sheet_name") else ""
         rp = payload.get("rules_profile")
         profile_line = ""
         check = payload.get("structure_check") or {}
@@ -168,7 +175,7 @@ class ReportService:
         # Pas de script ni d'attribut onclick : la page reste compatible avec une CSP stricte.
         return f"""<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"/>
-<title>Rapport — {e(a['original_filename'])}</title>
+<title>Rapport — {e(a['original_filename'])}{' — ' + e(a['sheet_name']) if a.get('sheet_name') else ''}</title>
 <style>
 body{{font-family:Segoe UI,sans-serif;margin:2rem;color:#334155}}
 h1{{color:#072a66}} table{{border-collapse:collapse;width:100%;margin:1rem 0}}
@@ -179,7 +186,7 @@ th{{background:#e8eef8}} .meta{{color:#64748b}}
 <p class="meta hint">Imprimer / PDF : Ctrl+P (⌘P sur Mac).</p>
 <h1>Rapport d’anomalies — INSTAD Data Quality AI</h1>
 <p class="meta">{e(payload['generated_at'])} · v{e(payload['version'])}</p>
-<p><strong>Fichier :</strong> {e(a['original_filename'])}<br/>
+<p><strong>Fichier :</strong> {e(a['original_filename'])}{sheet_line}<br/>
 <strong>Score :</strong> {e(a['quality_score'])} / 100{structure_note}<br/>
 <strong>SHA-256 :</strong> <code>{e(a['sha256'])}</code><br/>
 <strong>Dimensions :</strong> {e(a['row_count'])} × {e(a['column_count'])}{profile_line}</p>

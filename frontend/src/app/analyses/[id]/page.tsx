@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { DatasetPreview } from "@/components/DatasetPreview";
 import { JustificationDialog } from "@/components/JustificationDialog";
+import { WorkbookOverview } from "@/components/WorkbookOverview";
 import { Icon } from "@/components/icons";
 import {
   Badge,
@@ -33,6 +34,7 @@ import {
   Anomaly,
   AnomalyStatus,
   ScoreBreakdown,
+  analysisLabel,
   checkIntegrity,
   createDecision,
   getAnalysis,
@@ -88,7 +90,16 @@ function statusNote(status?: string): string | undefined {
   return status === "active" ? undefined : status;
 }
 
+/**
+ * Une instance par analyse : en passant d'un onglet de feuille à l'autre, aucun état (filtres,
+ * panneaux, décisions en cours) d'une feuille ne passe dans une autre.
+ */
 export default function AnalysisDetailPage() {
+  const params = useParams<{ id: string }>();
+  return <AnalysisDetailView key={params.id} />;
+}
+
+function AnalysisDetailView() {
   const params = useParams<{ id: string }>();
   const id = params.id;
   const [analysis, setAnalysis] = useState<AnalysisDetail | null>(null);
@@ -542,7 +553,7 @@ export default function AnalysisDetailPage() {
   return (
     <AppShell
       title="Résultats de l’analyse"
-      subtitle={`${analysis.original_filename} · analyse du ${new Date(analysis.created_at).toLocaleString("fr-FR")}`}
+      subtitle={`${analysisLabel(analysis)} · analyse du ${new Date(analysis.created_at).toLocaleString("fr-FR")}`}
       actions={
         <>
           <Link href={`/analyses/${analysis.id}/comparaison`} className={btnPrimary}>
@@ -566,6 +577,8 @@ export default function AnalysisDetailPage() {
         </>
       }
     >
+      {/* Classeur multi-feuilles : vue d'ensemble et onglets ; les sections ci-dessous restent celles de la feuille. */}
+      {analysis.workbook_id ? <WorkbookOverview workbookId={analysis.workbook_id} analysisId={analysis.id} /> : null}
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
         {/* Mini-navigation */}
         <aside className={`${cardClass} p-4 lg:sticky lg:top-24 lg:col-span-3`}>
@@ -613,6 +626,7 @@ export default function AnalysisDetailPage() {
             <dl className="grid grid-cols-1 gap-6 sm:grid-cols-3">
               {[
                 ["Nom", analysis.original_filename],
+                ...(analysis.workbook_id && analysis.sheet_name ? [["Feuille", analysis.sheet_name]] : []),
                 ["Type", fileType],
                 ["Taille", formatBytes(analysis.file_size_bytes)],
                 ["Date de l’analyse", new Date(analysis.created_at).toLocaleString("fr-FR")],

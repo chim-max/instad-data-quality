@@ -189,3 +189,43 @@ def test_single_file_analysis_has_no_workbook(client):
     )
     assert res.status_code == 201, res.text
     assert res.json()["analysis"]["workbook_id"] is None
+
+
+def test_report_and_comparison_name_the_sheet(client):
+    created = _post(client, [{"name": "jan"}, {"name": "fev"}]).json()
+    fev = next(s for s in _overview(client, created["workbook_id"])["sheets"] if s["name"] == "fev")
+    aid = fev["analysis_id"]
+
+    report = client.get(f"/api/v1/analyses/{aid}/report", params={"format": "json"}).json()["analysis"]
+    assert report["sheet_name"] == "fev" and report["workbook_id"] == created["workbook_id"]
+    html = client.get(f"/api/v1/analyses/{aid}/report", params={"format": "html"}).text
+    assert "<strong>Feuille :</strong> fev" in html
+
+    comparison = client.get(f"/api/v1/analyses/{aid}/comparison").json()
+    assert comparison["sheet_name"] == "fev" and comparison["workbook_id"] == created["workbook_id"]
+    assert "Feuille" in client.get(f"/api/v1/analyses/{aid}/comparison/report").text
+
+
+def test_single_excel_file_report_and_comparison_unchanged(client):
+    """Fichier Excel analysé seul : aucun champ ni ligne « Feuille » (affichage identique à avant)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "jan"
+    ws.append(["id", "montant"])
+    for i in range(1, 6):
+        ws.append([i, 10 * i])
+    buf = io.BytesIO()
+    wb.save(buf)
+    res = client.post("/api/v1/analyses", files={"file": ("seul.xlsx", io.BytesIO(buf.getvalue()), XLSX)})
+    assert res.status_code == 201, res.text
+    aid = res.json()["analysis"]["id"]
+    assert res.json()["analysis"]["sheet_name"] is None
+
+    report = client.get(f"/api/v1/analyses/{aid}/report", params={"format": "json"}).json()["analysis"]
+    assert "sheet_name" not in report and "workbook_id" not in report
+    html = client.get(f"/api/v1/analyses/{aid}/report", params={"format": "html"}).text
+    assert "Feuille :" not in html and "<title>Rapport — seul.xlsx</title>" in html
+
+    comparison = client.get(f"/api/v1/analyses/{aid}/comparison").json()
+    assert "sheet_name" not in comparison and "workbook_id" not in comparison
+    assert "Feuille" not in client.get(f"/api/v1/analyses/{aid}/comparison/report").text
