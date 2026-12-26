@@ -40,6 +40,11 @@ class LoadedDataset:
 
 logger = logging.getLogger(__name__)
 
+# Classeur multi-feuilles : un seul original partagé par N analyses. Son empreinte est vérifiée
+# une fois puis réutilisée tant que le fichier ne change pas (taille, date) et au plus 60 s.
+_INTEGRITY_CACHE: dict[tuple[str, int, int, str], tuple[float, bool]] = {}
+_INTEGRITY_TTL = 60.0
+
 
 class FileService:
     def __init__(self, settings: Settings):
@@ -191,6 +196,22 @@ class FileService:
 
     def load_dataframe(self, path: Path) -> pd.DataFrame:
         return self.load_dataset(path).dataframe
+
+    def shared_original_intact(self, original_path: Path, expected_sha256: str) -> bool:
+        """Même contrôle que `assert_original_intact`, calculé une fois pour toutes les feuilles."""
+        if not original_path.exists():
+            return False
+        stat = original_path.stat()
+        key = (str(original_path), stat.st_size, stat.st_mtime_ns, expected_sha256)
+        hit = _INTEGRITY_CACHE.get(key)
+        now = time.monotonic()
+        if hit and now - hit[0] < _INTEGRITY_TTL:
+            return hit[1]
+        ok = sha256_file(original_path) == expected_sha256
+        if len(_INTEGRITY_CACHE) > 64:
+            _INTEGRITY_CACHE.clear()
+        _INTEGRITY_CACHE[key] = (now, ok)
+        return ok
 
     def assert_original_intact(self, original_path: Path, expected_sha256: str) -> bool:
         if not original_path.exists():

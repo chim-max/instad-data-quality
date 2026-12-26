@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from slowapi.errors import RateLimitExceeded
 
-from app.api.routes import analyses, health, preprocessing
+from app.api.routes import analyses, health, preprocessing, workbooks
 from app.core.config import get_settings
 from app.core.http_security import install_security
 from app.core.rate_limit import limiter, rate_limit_exceeded_handler
@@ -61,6 +61,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix=settings.api_prefix)
     app.include_router(analyses.router, prefix=settings.api_prefix)
     app.include_router(preprocessing.router, prefix=settings.api_prefix)
+    app.include_router(workbooks.router, prefix=settings.api_prefix)
     app = gr.mount_gradio_app(
         app,
         preprocessing_demo,

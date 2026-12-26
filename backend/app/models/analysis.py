@@ -19,6 +19,30 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
+class Workbook(Base):
+    """Classeur Excel dont plusieurs feuilles sont analysées, chacune comme une analyse.
+
+    Un seul fichier original (une empreinte SHA-256), partagé par les analyses des feuilles.
+    """
+
+    __tablename__ = "workbooks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    stored_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    mime_hint: Mapped[str] = mapped_column(String(64), nullable=False)
+    # « en cours » pendant l'analyse des feuilles, puis « terminé ».
+    status: Mapped[str] = mapped_column(String(32), default="en cours", nullable=False)
+    # Une entrée par feuille du fichier : nom, position, statut, raison, en-tête choisi, analyse.
+    sheets_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    id_column: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    rules_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class Analysis(Base):
     """One analysis run for an uploaded original file."""
 
@@ -45,6 +69,9 @@ class Analysis(Base):
     initial_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Lecture du fichier : feuille, ligne d'en-tête, lignes écartées (voir StructureService).
     structure_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Feuille d'un classeur multi-feuilles (None : fichier simple, comportement habituel).
+    workbook_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    sheet_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Colonne identifiant détectée automatiquement et la raison (« nom » ou « unicité »).
     id_column: Mapped[str | None] = mapped_column(String(255), nullable=True)
     id_column_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

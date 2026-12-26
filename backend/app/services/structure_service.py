@@ -22,6 +22,8 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
+from collections.abc import Iterator
+
 import pandas as pd
 from fastapi import HTTPException, status
 
@@ -281,8 +283,13 @@ def build_table(rows: list[_Row], header_pos: int, confidence: str) -> TableGues
 # ---------------------------------------------------------------------------- lecture Excel
 
 
-def _read_sheets(source: Path | bytes, max_rows: int, max_cols: int) -> dict[str, list[_Row]]:
-    """Valeurs (résultats en cache des formules) et repérage des formules, feuille par feuille."""
+def _iter_sheets(
+    source: Path | bytes, max_rows: int, max_cols: int, only: set[str] | None = None
+) -> Iterator[tuple[str, list[_Row]]]:
+    """Valeurs (résultats en cache des formules) et repérage des formules, UNE feuille à la fois.
+
+    `only` : noms des feuilles à lire (les autres ne sont pas parcourues).
+    """
     import openpyxl
 
     def open_wb(data_only: bool):
@@ -291,8 +298,9 @@ def _read_sheets(source: Path | bytes, max_rows: int, max_cols: int) -> dict[str
 
     values_wb, formulas_wb = open_wb(True), open_wb(False)
     try:
-        out: dict[str, list[_Row]] = {}
         for name in values_wb.sheetnames:
+            if only is not None and name not in only:
+                continue
             ws_v, ws_f = values_wb[name], formulas_wb[name]
             rows: list[_Row] = []
             limit = max_rows + HEADER_SCAN_ROWS + 1
@@ -312,20 +320,46 @@ def _read_sheets(source: Path | bytes, max_rows: int, max_cols: int) -> dict[str
                 rows.append(_Row(number=number, values=values[:end], formulas=flags[:end]))
             while rows and rows[-1].is_blank() and not any(rows[-1].formulas):
                 rows.pop()
-            out[name] = rows
-        return out
+            yield name, rows
     finally:
         values_wb.close()
         formulas_wb.close()
 
 
-def scan_workbook(source: Path | bytes, max_rows: int, max_cols: int) -> list[SheetScan]:
-    scans: list[SheetScan] = []
-    for name, rows in _read_sheets(source, max_rows, max_cols).items():
+def iter_scans(
+    source: Path | bytes, max_rows: int, max_cols: int, only: set[str] | None = None
+) -> Iterator[SheetScan]:
+    for name, rows in _iter_sheets(source, max_rows, max_cols, only):
         found = guess_header(rows)
         guess = build_table(rows, *found) if found else None
-        scans.append(SheetScan(name=name, rows=rows, guess=guess))
-    return scans
+        yield SheetScan(name=name, rows=rows, guess=guess)
+
+
+def scan_workbook(source: Path | bytes, max_rows: int, max_cols: int) -> list[SheetScan]:
+    return list(iter_scans(source, max_rows, max_cols))
+
+
+def sheet_names(source: Path | bytes) -> list[str]:
+    """Noms des feuilles, sans lire leur contenu."""
+    import openpyxl
+
+    handle = io.BytesIO(source) if isinstance(source, bytes) else source
+    wb = openpyxl.load_workbook(handle, read_only=True)
+    try:
+        return list(wb.sheetnames)
+    finally:
+        wb.close()
+
+
+def analysable(guess: TableGuess | None) -> tuple[bool, str | None]:
+    """Une feuille est analysable si elle contient un tableau : au moins 2 colonnes et 1 ligne."""
+    if guess is None:
+        return False, "feuille vide"
+    if len(guess.columns) < 2:
+        return False, "aucun tableau détecté (moins de 2 colonnes)"
+    if not guess.data:
+        return False, "aucune ligne de données"
+    return True, None
 
 
 def recommended_sheet(scans: list[SheetScan]) -> SheetScan | None:
@@ -437,11 +471,13 @@ class StructureService:
             }
         if extension != ".xlsx":
             return {"format": extension.lstrip("."), "sheets": []}
-        scans = scan_workbook(source, self.settings.max_rows, self._max_cols)
-        best = recommended_sheet(scans)
         sheets = []
-        for scan in scans:
+        best_index, best_score = None, -1.0
+        for scan in iter_scans(source, self.settings.max_rows, self._max_cols):
             g = scan.guess
+            ok, reason = analysable(g)
+            if scan.score > best_score:
+                best_index, best_score = len(sheets), scan.score
             sheets.append(
                 {
                     "name": scan.name,
@@ -449,10 +485,15 @@ class StructureService:
                     "header_confidence": g.confidence if g else "faible",
                     "columns": g.columns[:30] if g else [],
                     "data_rows": len(g.data) if g else 0,
-                    "recommended": scan is best,
+                    "recommended": False,
+                    "analysable": ok,
+                    "reason": reason,
                     "preview": _raw_preview(scan.rows),
                 }
             )
+            # La feuille suivante est lue après : seul l'aperçu de celle-ci reste en mémoire.
+        if best_index is not None:
+            sheets[best_index]["recommended"] = True
         return {"format": "xlsx", "sheets": sheets}
 
     def prepare_working_copy(
@@ -494,18 +535,26 @@ class StructureService:
         return info
 
     def _prepare_xlsx(self, working_path: Path, sheet_name: str | None, header_row: int | None) -> dict[str, Any]:
-        scans = scan_workbook(working_path, self.settings.max_rows, self._max_cols)
-        if not scans:
+        summaries: list[dict[str, Any]] = []
+        first_name: str | None = None
+        scan: SheetScan | None = None
+        for current in iter_scans(working_path, self.settings.max_rows, self._max_cols):
+            g = current.guess
+            summaries.append(
+                {"name": current.name, "data_rows": len(g.data) if g else 0, "columns": len(g.columns) if g else 0}
+            )
+            if first_name is None:
+                first_name = current.name
+            if sheet_name is not None:
+                if current.name == sheet_name:
+                    scan = current
+            elif scan is None or current.score > scan.score:
+                scan = current  # la meilleure feuille jusqu'ici ; les autres sont libérées
+        if first_name is None:
             raise StructureError("empty_workbook", "Le classeur ne contient aucune feuille lisible.")
-        if sheet_name is not None:
-            scan = next((s for s in scans if s.name == sheet_name), None)
-            if scan is None:
-                raise StructureError("unknown_sheet", f"Feuille introuvable dans le classeur : « {sheet_name} ».")
-            sheet_mode = "choisie"
-        elif len(scans) == 1:
-            scan, sheet_mode = scans[0], "unique"
-        else:
-            scan, sheet_mode = recommended_sheet(scans) or scans[0], "auto"
+        if scan is None:
+            raise StructureError("unknown_sheet", f"Feuille introuvable dans le classeur : « {sheet_name} ».")
+        sheet_mode = "choisie" if sheet_name is not None else "unique" if len(summaries) == 1 else "auto"
 
         if header_row is not None:
             pos = next((i for i, r in enumerate(scan.rows) if r.number == header_row), None)
@@ -523,7 +572,7 @@ class StructureService:
 
         first_filled = next((r.number for r in scan.rows if not r.is_blank()), 1)
         is_default = (
-            scan is scans[0]
+            scan.name == first_name
             and guess.header_row == first_filled
             and guess.blank_rows == 0
             and guess.formula_rows == 0
@@ -538,11 +587,7 @@ class StructureService:
             "format": "xlsx",
             "sheet_name": scan.name,
             "sheet_mode": sheet_mode,
-            "sheets": [
-                {"name": s.name, "data_rows": len(s.guess.data) if s.guess else 0,
-                 "columns": len(s.guess.columns) if s.guess else 0}
-                for s in scans
-            ],
+            "sheets": summaries,
             "header_row": guess.header_row,
             "header_mode": header_mode,
             "header_confidence": guess.confidence,
@@ -553,4 +598,46 @@ class StructureService:
             "dropped_columns": guess.dropped_columns,
             "unnamed_columns": guess.unnamed_columns,
             "rewritten": not is_default,
+        }
+
+    def extract_sheet(
+        self, original_path: Path, sheet_name: str, header_row: int | None, out_path: Path
+    ) -> dict[str, Any]:
+        """Classeur multi-feuilles : lit UNE feuille de l'original (lecture seule) et écrit sa copie
+        de travail (tableau simple, en-tête en ligne 1). L'original n'est jamais modifié."""
+        scans = iter_scans(original_path, self.settings.max_rows, self._max_cols, only={sheet_name})
+        try:
+            scan = next(scans, None)
+        finally:
+            scans.close()  # ferme le classeur tout de suite (verrou de fichier sous Windows)
+        if scan is None:
+            raise StructureError("unknown_sheet", f"Feuille introuvable dans le classeur : « {sheet_name} ».")
+        if header_row is not None:
+            pos = next((i for i, r in enumerate(scan.rows) if r.number == header_row), None)
+            if pos is None or scan.rows[pos].is_blank():
+                raise StructureError(
+                    "bad_header_row", f"La ligne {header_row} de la feuille « {sheet_name} » est vide ou hors du tableau."
+                )
+            guess, header_mode = build_table(scan.rows, pos, "haute"), "choisie"
+        else:
+            guess, header_mode = scan.guess, "détectée"
+        ok, reason = analysable(guess)
+        if not ok or guess is None:
+            raise StructureError("empty_sheet", f"Feuille « {sheet_name} » non analysée : {reason}.")
+        pd.DataFrame(guess.data, columns=guess.columns).to_excel(out_path, index=False, engine="openpyxl")
+        return {
+            "format": "xlsx",
+            "sheet_name": sheet_name,
+            "sheet_mode": "classeur",
+            "sheets": [],
+            "header_row": guess.header_row,
+            "header_mode": header_mode,
+            "header_confidence": guess.confidence,
+            "title_rows": guess.title_rows,
+            "blank_rows": guess.blank_rows,
+            "formula_rows": guess.formula_rows,
+            "total_rows": guess.total_rows,
+            "dropped_columns": guess.dropped_columns,
+            "unnamed_columns": guess.unnamed_columns,
+            "rewritten": True,
         }

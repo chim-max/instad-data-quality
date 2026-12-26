@@ -157,6 +157,14 @@ class AnalysisService:
                 },
             ) from None
 
+        analysis, anomaly_rows = self.persist(stored, computed)
+        loaded, profile, detected, score, preview, columns, id_column, id_reason, structure = computed
+        return self._to_detail(analysis, profile, score, preview, columns, anomaly_rows)
+
+    def persist(
+        self, stored, computed: _Computed, workbook_id: str | None = None, sheet_index: int | None = None
+    ) -> tuple[Analysis, list[Anomaly]]:
+        """Enregistre une analyse calculée (et son instantané « avant »). Partagé avec les classeurs."""
         loaded, profile, detected, score, preview, columns, id_column, id_reason, structure = computed
 
         analysis = Analysis(
@@ -181,6 +189,8 @@ class AnalysisService:
             id_column=id_column,
             id_column_reason=id_reason,
             structure_json=json.dumps(structure, ensure_ascii=False) if structure else None,
+            workbook_id=workbook_id,
+            sheet_index=sheet_index,
         )
         self.db.add(analysis)
 
@@ -205,8 +215,7 @@ class AnalysisService:
         self.db.refresh(analysis)
         # Instantané « AVANT » pour la comparaison avant / après (sans risque pour l'analyse).
         ComparisonService(self.settings, self.db).record_snapshot(analysis)
-
-        return self._to_detail(analysis, profile, score, preview, columns, anomaly_rows)
+        return analysis, anomaly_rows
 
     def _compute(
         self,
@@ -215,11 +224,15 @@ class AnalysisService:
         rules_profile: str | None = None,
         sheet_name: str | None = None,
         header_row: int | None = None,
+        structure_override: dict[str, Any] | None = None,
     ) -> _Computed:
-        """Partie purement calculatoire (aucune écriture en base) : exécutée dans un thread."""
+        """Partie purement calculatoire (aucune écriture en base) : exécutée dans un thread.
+
+        `structure_override` : lecture déjà faite (feuille d'un classeur, copie de travail écrite).
+        """
         # Feuille et ligne d'en-tête : la copie de travail devient un tableau simple (l'original
         # n'est pas touché). Les lectures suivantes de la copie restent donc inchangées.
-        structure = self.structure.prepare_working_copy(
+        structure = structure_override or self.structure.prepare_working_copy(
             stored.working_path, get_extension(stored.stored_filename), sheet_name, header_row
         )
         loaded = self.files.load_dataset(stored.working_path)
@@ -422,6 +435,8 @@ class AnalysisService:
         row = self.db.query(Analysis).filter(Analysis.id == analysis_id).first()
         if not row:
             return None
+        if row.workbook_id:  # original partagé par les feuilles du classeur : vérifié une fois
+            return self.files.shared_original_intact(Path(row.original_path), row.sha256)
         return self.files.assert_original_intact(Path(row.original_path), row.sha256)
 
     def _to_summary(self, row: Analysis) -> AnalysisSummary:
@@ -441,7 +456,19 @@ class AnalysisService:
             to_verify_count=sum(1 for a in anomalies if a.severity == "to_verify"),
             id_column=row.id_column,
             id_column_reason=row.id_column_reason,
+            workbook_id=row.workbook_id,
+            sheet_index=row.sheet_index,
+            sheet_name=self._sheet_name(row),
         )
+
+    @staticmethod
+    def _sheet_name(row: Analysis) -> str | None:
+        if not row.workbook_id or not row.structure_json:
+            return None
+        try:
+            return json.loads(row.structure_json).get("sheet_name")
+        except ValueError:
+            return None
 
     def _to_detail(
         self,

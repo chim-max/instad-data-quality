@@ -7,11 +7,15 @@ import { Icon } from "@/components/icons";
 import { Badge, ErrorBlock, InfoBlock, btnPrimary, btnSecondary, cardClass, formatBytes } from "@/components/ui";
 import {
   createAnalysisWithProgress,
+  createWorkbookWithProgress,
+  getWorkbook,
   inspectFile,
   listRulesProfiles,
+  retryWorkbookSheet,
   type FileInspection,
   type RulesProfileOption,
   type SheetInspection,
+  type Workbook,
 } from "@/lib/api";
 
 // Même limite que le serveur (MAX_UPLOAD_MB, 50 Mo par défaut) : refus immédiat côté navigateur.
@@ -27,7 +31,11 @@ const CHECKS = [
   "Cohérence, domaines SPSS et valeurs atypiques",
 ];
 
-type Phase = "idle" | "inspect" | "upload" | "analyse" | "redirect";
+type Phase = "idle" | "inspect" | "upload" | "analyse" | "workbook" | "redirect";
+
+// Même plafond que le serveur (MAX_SHEETS) pour un classeur analysé feuille par feuille.
+const MAX_SHEETS = 20;
+const FINISHED = new Set(["analysée", "non analysée", "échec"]);
 
 /** Texte d'une cellule de l'aperçu brut. */
 function cellText(value: string | number | boolean | null | undefined): string {
@@ -40,6 +48,21 @@ function headerNames(sheet: SheetInspection, row: number): string[] | null {
   if (!line) return null;
   return line.cells.map(cellText).filter((v) => v.trim() !== "");
 }
+
+/** Clé d'une feuille dans les états (CSV : pas de nom). */
+function keyOf(sheet: SheetInspection): string {
+  return sheet.name ?? "";
+}
+
+/** Ligne d'en-tête saisie pour une feuille, comparée à celle détectée. */
+function readingOf(sheet: SheetInspection, input: string | undefined) {
+  const value = Number(input ?? String(sheet.header_row ?? 1));
+  const valid = Number.isInteger(value) && value >= 1;
+  const changed = valid && value !== (sheet.header_row ?? 1);
+  const names = valid ? headerNames(sheet, value) : null;
+  return { value, valid, changed, names, empty: names != null && names.length === 0 };
+}
+
 type StepState = "done" | "current" | "todo";
 
 function StepItem({ n, label, state }: { n: number; label: string; state: StepState }) {
@@ -85,11 +108,20 @@ export default function NouvelleAnalysePage() {
   // Lecture du fichier (Excel ; CSV si demandé) : feuille et ligne d'en-tête confirmées avant l'analyse.
   const [checkCsvReading, setCheckCsvReading] = useState(false);
   const [inspection, setInspection] = useState<FileInspection | null>(null);
+  // Feuille affichée dans l'aperçu ; feuilles cochées et ligne d'en-tête saisie, par feuille.
   const [sheetName, setSheetName] = useState<string | null>(null);
-  const [headerInput, setHeaderInput] = useState("");
+  const [headers, setHeaders] = useState<Record<string, string>>({});
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
+  // Classeur en cours d'analyse (une analyse par feuille, en tâche de fond).
+  const [workbook, setWorkbook] = useState<Workbook | null>(null);
+  const [selectedNames, setSelectedNames] = useState<string[]>([]);
+  const [retrying, setRetrying] = useState<number | null>(null);
+  const poll = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollFailures = useRef(0);
 
   useEffect(() => () => {
     if (timer.current) clearInterval(timer.current);
+    if (poll.current) clearTimeout(poll.current);
   }, []);
 
   useEffect(() => {
@@ -101,16 +133,40 @@ export default function NouvelleAnalysePage() {
   const busy = phase !== "idle";
   const sheet: SheetInspection | null =
     inspection?.sheets.find((s) => s.name === sheetName) ?? inspection?.sheets[0] ?? null;
-  const headerValue = Number(headerInput);
-  const headerValid = Number.isInteger(headerValue) && headerValue >= 1;
-  const headerChanged = sheet != null && headerValid && headerValue !== (sheet.header_row ?? 1);
-  const chosenNames = sheet && headerValid ? headerNames(sheet, headerValue) : null;
-  const headerEmpty = chosenNames != null && chosenNames.length === 0;
+  const headerInput = sheet ? (headers[keyOf(sheet)] ?? String(sheet.header_row ?? 1)) : "";
+  const {
+    value: headerValue,
+    valid: headerValid,
+    changed: headerChanged,
+    names: chosenNames,
+    empty: headerEmpty,
+  } = sheet ? readingOf(sheet, headerInput) : { value: 0, valid: false, changed: false, names: null, empty: false };
+  const sheetAnalysable = sheet?.analysable !== false;
+
+  // Classeur à plusieurs feuilles : liste à cocher (une analyse par feuille cochée).
+  const multi = inspection != null && inspection.format !== "csv" && inspection.sheets.length > 1;
+  const selected: SheetInspection[] = !inspection
+    ? []
+    : multi
+      ? inspection.sheets.filter((s) => s.analysable !== false && checked[keyOf(s)])
+      : sheet
+        ? [sheet]
+        : [];
+  const invalidSelected = selected.filter((s) => {
+    const r = readingOf(s, headers[keyOf(s)]);
+    return !r.valid || r.empty;
+  });
+  const tooMany = selected.length > MAX_SHEETS;
+  const canLaunch = selected.length > 0 && invalidSelected.length === 0 && !tooMany && (multi || sheetAnalysable);
 
   function chooseSheet(name: string | null, from: FileInspection | null = inspection) {
     const next = from?.sheets.find((s) => s.name === name) ?? from?.sheets[0] ?? null;
     setSheetName(next?.name ?? null);
-    setHeaderInput(String(next?.header_row ?? 1));
+  }
+
+  function setHeaderInput(value: string) {
+    if (!sheet) return;
+    setHeaders((prev) => ({ ...prev, [keyOf(sheet)]: value }));
   }
 
   /** Dépôt d'un fichier : Excel (et CSV si demandé) → lecture à confirmer ; sinon analyse immédiate. */
@@ -134,6 +190,9 @@ export default function NouvelleAnalysePage() {
         const result = await inspectFile(next);
         if (result.sheets.length === 0) throw new Error("Aucune feuille lisible dans ce fichier.");
         setInspection(result);
+        setHeaders({});
+        // Toutes les feuilles analysables sont cochées ; les feuilles vides ou sans tableau ne le sont pas.
+        setChecked(Object.fromEntries(result.sheets.map((s) => [keyOf(s), s.analysable !== false])));
         chooseSheet(result.sheets.find((s) => s.recommended)?.name ?? result.sheets[0].name, result);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Lecture du fichier impossible.");
@@ -145,24 +204,118 @@ export default function NouvelleAnalysePage() {
     await startAnalysis(next);
   }
 
-  /** « Lancer l'analyse » après confirmation de la feuille et de la ligne d'en-tête. */
+  /**
+   * « Lancer l'analyse » après confirmation de la lecture. Une seule feuille : analyse habituelle ;
+   * plusieurs feuilles cochées : un classeur, une analyse par feuille.
+   */
   async function confirmReading() {
-    if (!file || !inspection || !sheet || !headerValid || headerEmpty) return;
+    if (!file || !inspection || !canLaunch) return;
     const isCsv = inspection.format === "csv";
-    await startAnalysis(file, {
-      sheetName: isCsv ? null : sheet.name,
-      headerRow: isCsv ? (headerValue > 1 ? headerValue : null) : headerChanged ? headerValue : null,
-    });
+    if (selected.length === 1) {
+      const only = selected[0];
+      const r = readingOf(only, headers[keyOf(only)]);
+      await startAnalysis(file, {
+        sheetName: isCsv ? null : only.name,
+        headerRow: isCsv ? (r.value > 1 ? r.value : null) : r.changed ? r.value : null,
+      });
+      return;
+    }
+    await startWorkbook(
+      file,
+      selected.map((s) => {
+        const r = readingOf(s, headers[keyOf(s)]);
+        return { name: s.name ?? "", headerRow: r.changed ? r.value : null };
+      }),
+    );
+  }
+
+  function startTimer() {
+    setElapsed(0);
+    const started = Date.now();
+    if (timer.current) clearInterval(timer.current);
+    timer.current = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500);
+  }
+
+  function stopTimer() {
+    if (timer.current) clearInterval(timer.current);
+  }
+
+  /** Classeur : envoi, puis suivi feuille par feuille jusqu'à la fin. */
+  async function startWorkbook(next: File, sheets: { name: string; headerRow: number | null }[]) {
+    setError(null);
+    setUploaded(0);
+    setWorkbook(null);
+    setSelectedNames(sheets.map((s) => s.name));
+    setPhase("upload");
+    startTimer();
+    try {
+      const created = await createWorkbookWithProgress(next, sheets, setUploaded, () => setPhase("analyse"), rulesProfile);
+      setPhase("workbook");
+      pollFailures.current = 0;
+      void follow(created.workbook_id, sheets.map((s) => s.name));
+    } catch (err) {
+      stopTimer();
+      setError(err instanceof Error ? err.message : "L’envoi du classeur a échoué.");
+      setPhase("idle");
+    }
+  }
+
+  /** Relit l'avancement toutes les secondes ; à la fin, ouvre la première feuille analysée. */
+  async function follow(id: string, names: string[]) {
+    try {
+      const wb = await getWorkbook(id, true);
+      pollFailures.current = 0;
+      setWorkbook(wb);
+      const mine = wb.sheets.filter((s) => names.includes(s.name));
+      const finished = wb.status === "terminé" && mine.every((s) => FINISHED.has(s.status));
+      if (!finished) {
+        poll.current = setTimeout(() => void follow(id, names), 1000);
+        return;
+      }
+      stopTimer();
+      const first = mine.find((s) => s.status === "analysée" && s.analysis_id);
+      if (!first) {
+        setError(
+          `Aucune feuille n’a pu être analysée : ${mine.map((s) => `« ${s.name} » (${s.reason ?? s.status})`).join(", ")}.`,
+        );
+        if (!mine.some((s) => s.status === "échec")) setPhase("idle");
+        return;
+      }
+      // Une feuille en échec : on reste ici pour pouvoir la relancer.
+      if (mine.some((s) => s.status === "échec")) return;
+      setPhase("redirect");
+      router.push(`/analyses/${first.analysis_id}`);
+    } catch (err) {
+      pollFailures.current += 1;
+      if (pollFailures.current >= 5) {
+        stopTimer();
+        setError(err instanceof Error ? err.message : "Suivi de l’analyse impossible.");
+        return;
+      }
+      poll.current = setTimeout(() => void follow(id, names), 2000);
+    }
+  }
+
+  async function retrySheet(index: number) {
+    if (!workbook) return;
+    setRetrying(index);
+    setError(null);
+    try {
+      setWorkbook(await retryWorkbookSheet(workbook.id, index));
+      startTimer();
+      void follow(workbook.id, selectedNames);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Relance impossible.");
+    } finally {
+      setRetrying(null);
+    }
   }
 
   async function startAnalysis(next: File, reading?: { sheetName?: string | null; headerRow?: number | null }) {
     setError(null);
     setUploaded(0);
-    setElapsed(0);
     setPhase("upload");
-    const started = Date.now();
-    if (timer.current) clearInterval(timer.current);
-    timer.current = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500);
+    startTimer();
     try {
       const result = await createAnalysisWithProgress(next, setUploaded, () => setPhase("analyse"), rulesProfile, reading);
       setPhase("redirect");
@@ -178,12 +331,20 @@ export default function NouvelleAnalysePage() {
       );
       setPhase("idle");
     } finally {
-      if (timer.current) clearInterval(timer.current);
+      stopTimer();
     }
   }
 
   const step1: StepState = file && !inspection ? "done" : "current";
-  const step2: StepState = phase === "upload" || phase === "analyse" ? "current" : phase === "redirect" ? "done" : "todo";
+  const step2: StepState =
+    phase === "upload" || phase === "analyse" || phase === "workbook" ? "current" : phase === "redirect" ? "done" : "todo";
+  // Suivi du classeur : feuilles cochées, dans l'ordre du fichier.
+  const wbSheets = workbook ? workbook.sheets.filter((s) => selectedNames.includes(s.name)) : [];
+  const wbDone = wbSheets.filter((s) => FINISHED.has(s.status)).length;
+  const wbRunning = wbSheets.find((s) => s.status === "en cours");
+  const wbRunningIndex = wbRunning ? wbSheets.indexOf(wbRunning) + 1 : null;
+  const wbFinished = workbook?.status === "terminé" && wbSheets.length > 0 && wbDone === wbSheets.length;
+  const wbFirst = wbSheets.find((s) => s.status === "analysée" && s.analysis_id);
   const step3: StepState = phase === "redirect" ? "current" : "todo";
   const percent = Math.round(uploaded * 100);
 
@@ -304,25 +465,73 @@ export default function NouvelleAnalysePage() {
           <h2 id="reading-title" className="text-headline text-primary">
             Lecture du fichier
           </h2>
-          {inspection.sheets.length > 1 ? (
-            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
-              <label htmlFor="sheet-choice" className="text-label text-on-surface">
-                Feuille à analyser
-              </label>
-              <select
-                id="sheet-choice"
-                value={sheet.name ?? ""}
-                onChange={(e) => chooseSheet(e.target.value)}
-                className="rounded-tile border border-outline-variant bg-surface px-3 py-2 text-body-sm text-on-surface"
-              >
-                {inspection.sheets.map((s) => (
-                  <option key={s.name ?? ""} value={s.name ?? ""}>
-                    {s.name} — {s.data_rows ?? 0} ligne(s) × {s.columns.length} colonne(s)
-                    {s.recommended ? " (recommandée)" : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {multi ? (
+            <fieldset className="flex flex-col gap-2">
+              <legend className="text-label text-on-surface">
+                Feuilles à analyser{" "}
+                <span className="font-normal text-on-surface-variant">
+                  ({selected.length} cochée{selected.length > 1 ? "s" : ""} sur {inspection.sheets.length} — chaque feuille
+                  est analysée séparément, avec son propre score)
+                </span>
+              </legend>
+              <ul className="flex flex-col divide-y divide-outline-variant rounded-tile border border-outline-variant">
+                {inspection.sheets.map((s) => {
+                  const k = keyOf(s);
+                  const ok = s.analysable !== false;
+                  const focused = keyOf(sheet) === k;
+                  const r = readingOf(s, headers[k]);
+                  const bad = ok && checked[k] && (!r.valid || r.empty);
+                  return (
+                    <li
+                      key={k}
+                      className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 ${focused ? "bg-primary-container" : ""}`}
+                    >
+                      <label className={`flex min-w-0 flex-1 items-center gap-2 text-body-sm ${ok ? "text-on-surface" : "text-on-surface-variant"}`}>
+                        <input
+                          type="checkbox"
+                          className="accent-[#0b2e6b]"
+                          checked={ok && Boolean(checked[k])}
+                          disabled={!ok}
+                          onChange={(e) => setChecked((prev) => ({ ...prev, [k]: e.target.checked }))}
+                        />
+                        <span className="font-medium">{s.name}</span>
+                        {ok ? (
+                          <span className="text-on-surface-variant">
+                            — {s.data_rows ?? 0} ligne(s) × {s.columns.length} colonne(s), en-têtes ligne{" "}
+                            {r.valid ? r.value : "?"}
+                            {r.changed ? " (choisie)" : ""}
+                            {s.recommended ? " · recommandée" : ""}
+                          </span>
+                        ) : (
+                          <span>— non analysée : {s.reason ?? "aucun tableau détecté"}</span>
+                        )}
+                      </label>
+                      {bad ? <span className="text-body-sm text-danger">Ligne d’en-tête à corriger</span> : null}
+                      <button
+                        type="button"
+                        className="text-body-sm text-primary underline underline-offset-2 disabled:no-underline disabled:opacity-60"
+                        disabled={focused}
+                        aria-pressed={focused}
+                        onClick={() => chooseSheet(s.name)}
+                      >
+                        {focused ? "Aperçu affiché" : "Voir l’aperçu"}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {tooMany ? (
+                <p className="text-body-sm text-danger">{MAX_SHEETS} feuilles au maximum par classeur : décochez-en.</p>
+              ) : selected.length === 0 ? (
+                <p className="text-body-sm text-danger">Cochez au moins une feuille.</p>
+              ) : null}
+            </fieldset>
+          ) : null}
+
+          {!sheetAnalysable ? (
+            <p role="note" className="rounded-tile border border-outline-variant bg-surface-low px-3 py-2 text-body-sm text-on-surface-variant">
+              Feuille « {sheet.name} » non analysée : {sheet.reason ?? "aucun tableau détecté"}.
+            </p>
           ) : null}
 
           <p role="status" className="rounded-tile border border-outline-variant bg-surface-low px-3 py-2 text-body text-on-surface">
@@ -332,9 +541,10 @@ export default function NouvelleAnalysePage() {
               <span className="text-danger">La ligne {headerValue} est vide : choisissez la ligne des noms de colonnes.</span>
             ) : (
               <>
-                En-têtes {headerChanged || inspection.format === "csv" ? "choisis" : "détectés"} ligne{" "}
+                {multi ? <>Aperçu de la feuille « {sheet.name} » : e</> : "E"}n-têtes{" "}
+                {headerChanged || inspection.format === "csv" ? "choisis" : "détectés"} ligne{" "}
                 <strong>{headerValue}</strong>
-                {sheet.name ? <> (feuille « {sheet.name} »)</> : null}
+                {sheet.name && !multi ? <> (feuille « {sheet.name} »)</> : null}
                 {chosenNames
                   ? ` : ${chosenNames.slice(0, 6).join(", ")}${chosenNames.length > 6 ? ", …" : ""}`
                   : " (hors de l’aperçu ci-dessous)"}
@@ -352,7 +562,7 @@ export default function NouvelleAnalysePage() {
 
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
             <label htmlFor="header-row" className="text-label text-on-surface">
-              Ligne d’en-tête
+              Ligne d’en-tête{multi ? ` (feuille « ${sheet.name} »)` : ""}
             </label>
             <input
               id="header-row"
@@ -360,6 +570,7 @@ export default function NouvelleAnalysePage() {
               min={1}
               step={1}
               value={headerInput}
+              disabled={!sheetAnalysable}
               onChange={(e) => setHeaderInput(e.target.value)}
               aria-invalid={!headerValid || headerEmpty ? true : undefined}
               className="w-28 rounded-tile border border-outline-variant bg-surface px-3 py-2 text-body-sm text-on-surface"
@@ -404,10 +615,10 @@ export default function NouvelleAnalysePage() {
             <button
               type="button"
               className={btnPrimary}
-              disabled={!headerValid || headerEmpty}
+              disabled={!canLaunch}
               onClick={() => void confirmReading()}
             >
-              Lancer l’analyse
+              {multi && selected.length > 1 ? `Analyser ${selected.length} feuilles` : "Lancer l’analyse"}
             </button>
             <button
               type="button"
@@ -423,7 +634,93 @@ export default function NouvelleAnalysePage() {
         </section>
       ) : null}
 
-      {busy && phase !== "inspect" ? (
+      {phase === "workbook" || (phase === "redirect" && workbook) ? (
+        <section aria-labelledby="wb-progress-title" aria-live="polite" className={`${cardClass} flex flex-col gap-4`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="wb-progress-title" className="text-headline text-primary">
+              {phase === "redirect"
+                ? "Analyse terminée — ouverture des résultats…"
+                : wbFinished
+                  ? "Analyse du classeur terminée"
+                  : wbRunning && wbRunningIndex
+                    ? `Feuille ${wbRunningIndex}/${wbSheets.length} : ${wbRunning.name}…`
+                    : "Analyse du classeur en attente…"}
+            </h2>
+            <span className="text-body-sm tabular-nums text-on-surface-variant">{elapsed} s</span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label="Progression du classeur"
+            aria-valuemin={0}
+            aria-valuemax={selectedNames.length}
+            aria-valuenow={wbDone}
+            aria-valuetext={`${wbDone} feuille(s) sur ${selectedNames.length}`}
+            className="h-2.5 w-full overflow-hidden rounded-full bg-surface-container"
+          >
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ${wbFinished ? "bg-success" : "bg-cta"}`}
+              style={{ width: `${Math.max(Math.round((wbDone / Math.max(selectedNames.length, 1)) * 100), 3)}%` }}
+            />
+          </div>
+          <ul className="flex flex-col gap-1">
+            {wbSheets.map((s) => (
+              <li key={s.index} className="flex flex-wrap items-center gap-2 text-body-sm text-on-surface">
+                <Icon
+                  name={s.status === "analysée" ? "checkCircle" : "listChecks"}
+                  className={`h-4 w-4 shrink-0 ${
+                    s.status === "analysée" ? "text-success" : s.status === "échec" ? "text-danger" : "text-on-surface-variant"
+                  }`}
+                />
+                <span className="font-medium">{s.name}</span>
+                <span className={s.status === "échec" ? "text-danger" : "text-on-surface-variant"}>
+                  — {s.status}
+                  {s.reason && s.status !== "analysée" ? ` : ${s.reason}` : ""}
+                </span>
+                {s.status === "échec" ? (
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    disabled={retrying != null}
+                    onClick={() => void retrySheet(s.index)}
+                  >
+                    {retrying === s.index ? "Relance…" : "Relancer la feuille"}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {wbFinished && phase === "workbook" && wbFirst ? (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={btnPrimary}
+                onClick={() => {
+                  setPhase("redirect");
+                  router.push(`/analyses/${wbFirst.analysis_id}`);
+                }}
+              >
+                Ouvrir les résultats
+              </button>
+            </div>
+          ) : null}
+          {wbFinished && phase === "workbook" && !wbFirst ? (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={btnSecondary}
+                onClick={() => {
+                  setPhase("idle");
+                  setWorkbook(null);
+                }}
+              >
+                Revenir à la lecture du fichier
+              </button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {busy && phase !== "inspect" && phase !== "workbook" && !(phase === "redirect" && workbook) ? (
         <section aria-labelledby="progress-title" aria-live="polite" className={`${cardClass} flex flex-col gap-4`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="progress-title" className="text-headline text-primary">

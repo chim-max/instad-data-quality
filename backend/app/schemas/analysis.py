@@ -115,6 +115,10 @@ class AnalysisSummary(BaseModel):
     # Colonne identifiant détectée automatiquement (None = aucune) et méthode : « nom » / « unicité ».
     id_column: str | None = None
     id_column_reason: str | None = None
+    # Feuille d'un classeur multi-feuilles (None pour un fichier simple).
+    workbook_id: str | None = None
+    sheet_index: int | None = None
+    sheet_name: str | None = None
 
 
 class SpssVariable(BaseModel):
@@ -191,6 +195,9 @@ class SheetInspection(BaseModel):
     columns: list[str] = Field(default_factory=list)
     data_rows: int | None = None
     recommended: bool = False
+    # Classeur : la feuille contient-elle un tableau ? Sinon, raison (« feuille vide »…).
+    analysable: bool = True
+    reason: str | None = None
     preview: list[RawPreviewRow] = Field(default_factory=list)
 
 
@@ -199,6 +206,44 @@ class FileInspection(BaseModel):
 
     format: str
     sheets: list[SheetInspection] = Field(default_factory=list)
+
+
+class WorkbookSheetOut(BaseModel):
+    index: int
+    name: str
+    # « en attente », « en cours », « analysée », « non analysée », « échec »
+    status: str
+    reason: str | None = None
+    header_row: int | None = None
+    analysis_id: str | None = None
+    rows: int | None = None
+    columns: int | None = None
+    score: float | None = None
+    pending_cases: int | None = None
+
+
+class WorkbookOut(BaseModel):
+    """Vue d'ensemble d'un classeur : une ligne par feuille (jamais de cellules additionnées)."""
+
+    id: str
+    original_filename: str
+    sha256: str
+    file_size_bytes: int
+    created_at: datetime
+    status: str
+    original_preserved: bool
+    sheets: list[WorkbookSheetOut] = Field(default_factory=list)
+    done: int = 0
+    total: int = 0
+    total_rows: int = 0
+    total_pending_cases: int = 0
+    lowest_score: float | None = None
+    lowest_score_sheet: str | None = None
+
+
+class WorkbookCreated(BaseModel):
+    workbook_id: str
+    sheets: list[WorkbookSheetOut] = Field(default_factory=list)
 
 
 class RulesProfileOption(BaseModel):

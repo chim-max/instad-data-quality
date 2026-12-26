@@ -50,6 +50,8 @@ def _ensure_sqlite_columns() -> None:
         ("analyses", "id_column_reason", "VARCHAR(32)"),
         ("analyses", "initial_summary_json", "TEXT"),
         ("analyses", "structure_json", "TEXT"),
+        ("analyses", "workbook_id", "VARCHAR(36)"),
+        ("analyses", "sheet_index", "INTEGER"),
         ("decisions", "status", "VARCHAR(32)"),
         ("decisions", "value_ref", "TEXT"),
         ("decisions", "case_id", "VARCHAR(300)"),

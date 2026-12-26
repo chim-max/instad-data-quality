@@ -117,6 +117,10 @@ export interface AnalysisSummary {
   id_column?: string | null;
   /** « nom » (nom évocateur), « unicité » (valeurs 100 % uniques) ou « choisie ». */
   id_column_reason?: string | null;
+  /** Classeur multi-feuilles : une analyse par feuille (null = fichier analysé seul). */
+  workbook_id?: string | null;
+  sheet_index?: number | null;
+  sheet_name?: string | null;
 }
 
 export interface RulesProfileInfo {
@@ -171,7 +175,50 @@ export interface SheetInspection {
   columns: string[];
   data_rows: number | null;
   recommended: boolean;
+  /** Faux : feuille vide ou sans tableau (marquée « non analysée »). */
+  analysable?: boolean;
+  reason?: string | null;
   preview: { row: number; cells: (string | number | boolean | null)[] }[];
+}
+
+/** « en attente », « en cours », « analysée », « non analysée », « échec ». */
+export type WorkbookSheetStatus = "en attente" | "en cours" | "analysée" | "non analysée" | "échec";
+
+export interface WorkbookSheet {
+  index: number;
+  name: string;
+  status: WorkbookSheetStatus;
+  reason?: string | null;
+  header_row?: number | null;
+  analysis_id?: string | null;
+  rows?: number | null;
+  columns?: number | null;
+  score?: number | null;
+  pending_cases?: number | null;
+}
+
+/** Vue d'ensemble d'un classeur : une ligne par feuille, jamais de cellules additionnées entre feuilles. */
+export interface Workbook {
+  id: string;
+  original_filename: string;
+  sha256: string;
+  file_size_bytes: number;
+  created_at: string;
+  /** « en cours » ou « terminé ». */
+  status: string;
+  original_preserved: boolean;
+  sheets: WorkbookSheet[];
+  done: number;
+  total: number;
+  total_rows: number;
+  total_pending_cases: number;
+  lowest_score?: number | null;
+  lowest_score_sheet?: string | null;
+}
+
+export interface WorkbookCreated {
+  workbook_id: string;
+  sheets: WorkbookSheet[];
 }
 
 export interface FileInspection {
@@ -397,6 +444,63 @@ export function createAnalysisWithProgress(
     };
     xhr.send(form);
   });
+}
+
+/**
+ * Classeur multi-feuilles : envoi avec progression, puis analyse des feuilles en tâche de fond
+ * (suivre avec `getWorkbook(id, true)`). `headerRow` absent = ligne détectée.
+ */
+export function createWorkbookWithProgress(
+  file: File,
+  sheets: { name: string; headerRow?: number | null }[],
+  onProgress: (fraction: number) => void,
+  onUploaded: () => void,
+  rulesProfile?: string,
+): Promise<WorkbookCreated> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append(
+      "sheets",
+      JSON.stringify(sheets.map((s) => (s.headerRow ? { name: s.name, header_row: s.headerRow } : { name: s.name }))),
+    );
+    if (rulesProfile) form.append("rules_profile", rulesProfile);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_URL}/workbooks`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.upload.onload = () => onUploaded();
+    xhr.onerror = () =>
+      reject(new Error("Le service d’analyse est injoignable. Vérifiez que le backend est démarré."));
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        body = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body) {
+        resolve(body as WorkbookCreated);
+        return;
+      }
+      const detail = (body as { detail?: unknown } | null)?.detail;
+      reject(new Error(errorMessage(detail, "L’envoi du classeur a échoué.")));
+    };
+    xhr.send(form);
+  });
+}
+
+/** `light` : suivi de progression (sans recalcul des scores ni des cas à traiter). */
+export async function getWorkbook(id: string, light = false): Promise<Workbook> {
+  const res = await fetch(`${API_URL}/workbooks/${id}${light ? "?light=true" : ""}`, { cache: "no-store" });
+  return handle<Workbook>(res);
+}
+
+/** Relance une feuille en échec. */
+export async function retryWorkbookSheet(id: string, index: number): Promise<Workbook> {
+  const res = await fetch(`${API_URL}/workbooks/${id}/sheets/${index}/retry`, { method: "POST" });
+  return handle<Workbook>(res);
 }
 
 /** Lecture seule avant l'analyse : feuilles, ligne d'en-tête détectée, aperçu brut (rien n'est enregistré). */
