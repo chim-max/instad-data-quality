@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Literal
@@ -17,6 +18,7 @@ from app.database.session import get_db
 from app.models.analysis import Analysis
 from app.schemas.analysis import (
     AnalysisCreateResponse,
+    FileInspection,
     AnalysisDetail,
     AnalysisSummary,
     AnomalyOut,
@@ -55,6 +57,11 @@ async def create_analysis(
     id_column: str | None = Form(default=None),
     # Facultatif : « auto » (défaut, d'après les colonnes), « aucun », ou l'id d'un profil (ex. « cyber »).
     rules_profile: str | None = Form(default=None),
+    # Facultatif : feuille du classeur Excel (sans valeur : feuille unique ou recommandée).
+    sheet_name: str | None = Form(default=None),
+    # Facultatif : numéro de la ligne d'en-tête (1 = première). Sans valeur : Excel → détectée,
+    # CSV → ligne 1 (comportement habituel).
+    header_row: int | None = Form(default=None),
     service: AnalysisService = Depends(get_analysis_service),
 ) -> AnalysisCreateResponse:
     if not is_valid_choice(rules_profile):
@@ -63,9 +70,34 @@ async def create_analysis(
             detail={"code": "unknown_rules_profile", "message": "Profil de règles inconnu."},
         )
     detail = await service.create_from_upload(
-        file, id_column=id_column or None, rules_profile=rules_profile or None
+        file,
+        id_column=id_column or None,
+        rules_profile=rules_profile or None,
+        sheet_name=sheet_name or None,
+        header_row=header_row,
     )
     return AnalysisCreateResponse(analysis=detail)
+
+
+@router.post("/inspect", response_model=FileInspection)
+@limiter.limit(upload_limit)
+async def inspect_file(
+    request: Request,  # requis par slowapi
+    file: UploadFile = File(..., description="Fichier à examiner avant l'analyse (rien n'est enregistré)"),
+    service: AnalysisService = Depends(get_analysis_service),
+) -> FileInspection:
+    """Feuilles du classeur, ligne d'en-tête détectée et aperçu brut des premières lignes."""
+    data, extension = await service.files.read_validated(file)
+    try:
+        result = await asyncio.to_thread(service.structure.inspect, data, extension)
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 — jamais de trace renvoyée au client
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "inspect_failed", "message": "Impossible de lire la structure de ce fichier."},
+        ) from None
+    return FileInspection.model_validate(result)
 
 
 @router.get("/rules-profiles", response_model=list[RulesProfileOption])

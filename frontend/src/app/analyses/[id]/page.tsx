@@ -44,6 +44,7 @@ import {
   resetCorrections,
   workingCopyDownloadUrl,
   undoDecision,
+  describeStructure,
 } from "@/lib/api";
 import {
   STATUS_FILTERS,
@@ -642,6 +643,12 @@ export default function AnalysisDetailPage() {
                 </div>
               ))}
             </dl>
+            {analysis.structure ? (
+              <p className="text-body-sm text-on-surface-variant">
+                <span className="text-label-sm uppercase">Lecture du fichier : </span>
+                {describeStructure(analysis.structure)}. Le fichier original n’est pas modifié.
+              </p>
+            ) : null}
           </SectionCard>
 
           {/* B. Intégrité */}

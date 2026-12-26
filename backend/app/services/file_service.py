@@ -46,6 +46,19 @@ class FileService:
         self.settings = settings
         self.spss = SpssService()
 
+    async def read_validated(self, upload: UploadFile) -> tuple[bytes, str]:
+        """Mêmes contrôles que `save_upload` (taille, extension, octets magiques), sans rien enregistrer."""
+        data = await read_upload(upload, self.settings)
+        validated = check_upload(upload.filename or "", data, self.settings)
+        if validated.extension not in self.settings.allowed_extensions:
+            raise rejected_to_http(
+                UploadRejected(
+                    "bad_extension",
+                    "Format non pris en charge pour l'analyse. Formats acceptés : CSV, XLSX, SAV.",
+                )
+            )
+        return data, validated.extension
+
     async def save_upload(self, upload: UploadFile) -> StoredFile:
         """Valide puis enregistre le fichier envoyé.
 

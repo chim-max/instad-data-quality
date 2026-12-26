@@ -1,0 +1,511 @@
+"""Lecture de la structure d'un fichier tabulaire : feuille, ligne d'en-tête, fin des données.
+
+Un classeur Excel réel n'est pas toujours un tableau propre : récapitulatif en première feuille,
+titre sur les premières lignes, en-têtes plus bas, lignes de formules vides, ligne TOTAL.
+
+- Excel (.xlsx) : la feuille et la ligne d'en-tête sont détectées (ou choisies par l'utilisateur).
+  Les lignes vides, les lignes « formules seules » (toutes les cellules sans formule sont vides)
+  et la ligne TOTAL (avec ce qui la suit) sont écartées.
+- CSV : comportement inchangé (en-tête en ligne 1) sauf si l'utilisateur choisit `header_row`.
+
+Le fichier ORIGINAL n'est jamais modifié : seule la copie de travail est réécrite, et seulement
+quand la lecture diffère de la lecture par défaut (pandas, première feuille, en-tête ligne 1).
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, time
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from fastapi import HTTPException, status
+
+# Lignes examinées pour trouver l'en-tête.
+HEADER_SCAN_ROWS = 30
+# Lignes brutes renvoyées pour l'aperçu de la page d'import.
+PREVIEW_RAW_ROWS = 15
+PREVIEW_MAX_COLS = 15
+TOTAL_RE = re.compile(r"^\s*(sous[\s-]*)?totaux?(\s+g[ée]n[ée]ral)?\b|^\s*totale?s?\b", re.IGNORECASE)
+
+
+class StructureError(HTTPException):
+    def __init__(self, code: str, message: str):
+        super().__init__(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"code": code, "message": message})
+
+
+def _is_formula(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.startswith("=")
+    return type(value).__name__ in {"ArrayFormula", "DataTableFormula"}
+
+
+def _is_empty(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip() == ""
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    return False
+
+
+def _looks_numeric(text: str) -> bool:
+    try:
+        float(text.strip().replace(",", ".").replace(" ", ""))
+        return True
+    except ValueError:
+        return False
+
+
+def _is_header_text(value: Any) -> bool:
+    """Texte plausible pour un nom de colonne (pas un nombre, pas une date)."""
+    if not isinstance(value, str) or _is_empty(value):
+        return False
+    text = value.strip()
+    if _looks_numeric(text):
+        return False
+    if re.fullmatch(r"\d{1,4}[/-]\d{1,2}[/-]\d{1,4}", text):
+        return False
+    return True
+
+
+def _column_letter(index: int) -> str:
+    letters = ""
+    index += 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def _cell_json(value: Any) -> Any:
+    if _is_empty(value):
+        return None
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, (int, float, bool)):
+        return value
+    return str(value)[:80]
+
+
+@dataclass
+class _Row:
+    number: int  # numéro de ligne Excel (1 = première ligne)
+    values: list[Any]
+    formulas: list[bool]
+
+    def filled(self) -> list[int]:
+        return [i for i, v in enumerate(self.values) if not _is_empty(v)]
+
+    def is_blank(self) -> bool:
+        """Aucune valeur et aucune formule (une formule sans résultat en cache n'est pas « vide »)."""
+        return not any(self.formulas) and all(_is_empty(v) for v in self.values)
+
+    def is_formula_only(self) -> bool:
+        """Au moins une formule et TOUTES les cellules sans formule sont vides.
+
+        Une ligne avec une vraie donnée n'est jamais « formules seules », même si des valeurs valent 0.
+        """
+        has_formula = any(self.formulas)
+        return has_formula and all(_is_empty(v) for v, f in zip(self.values, self.formulas) if not f)
+
+    def first_text(self) -> str | None:
+        for v, f in zip(self.values, self.formulas):
+            if f or _is_empty(v):
+                continue
+            return v if isinstance(v, str) else None
+        return None
+
+    def is_total(self) -> bool:
+        text = self.first_text()
+        return bool(text and TOTAL_RE.match(text))
+
+
+@dataclass
+class TableGuess:
+    header_row: int  # numéro Excel
+    confidence: str  # « haute » / « faible »
+    columns: list[str]
+    column_indices: list[int]
+    data: list[list[Any]]
+    title_rows: int = 0
+    blank_rows: int = 0
+    formula_rows: int = 0
+    total_rows: int = 0  # ligne TOTAL et lignes qui la suivent
+    unnamed_columns: list[str] = field(default_factory=list)
+    dropped_columns: int = 0
+
+
+@dataclass
+class SheetScan:
+    name: str
+    rows: list[_Row]
+    guess: TableGuess | None
+
+    @property
+    def score(self) -> float:
+        """Taille du tableau détecté, divisée par deux si la détection est incertaine."""
+        if self.guess is None or not self.guess.data:
+            return 0.0
+        size = len(self.guess.data) * len(self.guess.columns)
+        return size * (1.0 if self.guess.confidence == "haute" else 0.5)
+
+
+# ---------------------------------------------------------------------------- détection
+
+
+def _is_header_candidate(row: _Row) -> bool:
+    filled = row.filled()
+    if len(filled) < 2:
+        return False
+    texts = [row.values[i] for i in filled if _is_header_text(row.values[i])]
+    if len(texts) / len(filled) < 0.6:
+        return False
+    names = [str(t).strip().lower() for t in texts]
+    return len(set(names)) >= 0.8 * len(names)
+
+
+def _skippable(row: _Row) -> bool:
+    return row.is_blank() or row.is_formula_only()
+
+
+def _followed_by_data(rows: list[_Row], pos: int, header_width: int) -> tuple[bool, int]:
+    """Les lignes suivant l'en-tête ressemblent-elles à des données ? Renvoie (oui/non, lignes vues)."""
+    needed = max(2, math.ceil(0.4 * header_width))
+    seen = good = 0
+    for row in rows[pos + 1 :]:
+        if _skippable(row):
+            continue
+        if row.is_total():
+            break
+        seen += 1
+        if len(row.filled()) >= needed:
+            good += 1
+        if seen >= 5:
+            break
+    return (seen > 0 and good >= min(2, seen)), seen
+
+
+def guess_header(rows: list[_Row]) -> tuple[int, str] | None:
+    """Ligne d'en-tête probable (position dans `rows`) et confiance, en ignorant titres et vides."""
+    first_filled: int | None = None
+    for pos, row in enumerate(rows[:HEADER_SCAN_ROWS]):
+        if _skippable(row):
+            continue
+        if first_filled is None:
+            first_filled = pos
+        if not _is_header_candidate(row):
+            continue
+        ok, _seen = _followed_by_data(rows, pos, len(row.filled()))
+        if ok:
+            all_text = all(_is_header_text(row.values[i]) for i in row.filled())
+            confident = all_text and len(row.filled()) >= 2
+            return pos, "haute" if confident else "faible"
+    if first_filled is None:
+        return None
+    return first_filled, "faible"
+
+
+def build_table(rows: list[_Row], header_pos: int, confidence: str) -> TableGuess:
+    header = rows[header_pos]
+    titles = sum(1 for r in rows[:header_pos] if not r.is_blank())
+    blank = formula = total = 0
+    data_rows: list[_Row] = []
+    stopped = False  # la ligne TOTAL termine le tableau
+    for row in rows[header_pos + 1 :]:
+        if row.is_blank():
+            if not stopped:
+                blank += 1
+            continue
+        if stopped or row.is_total():
+            # Ligne TOTAL puis tout ce qui suit (notes, signatures) : écartés.
+            stopped = True
+            total += 1
+            continue
+        if row.is_formula_only():
+            formula += 1
+            continue
+        data_rows.append(row)
+
+    width = max([len(header.values)] + [len(r.values) for r in data_rows]) if data_rows else len(header.values)
+    indices: list[int] = []
+    names: list[str] = []
+    unnamed: list[str] = []
+    dropped = 0
+    for i in range(width):
+        head = header.values[i] if i < len(header.values) else None
+        has_data = any(i < len(r.values) and not _is_empty(r.values[i]) for r in data_rows)
+        if _is_empty(head) and not has_data:
+            dropped += 1
+            continue
+        if _is_empty(head):
+            name = f"Sans en-tête ({_column_letter(i)})"
+            unnamed.append(name)
+        else:
+            name = head.strip() if isinstance(head, str) else str(head)
+        indices.append(i)
+        names.append(name)
+    # Noms en double : suffixe comme pandas (« nom.1 », « nom.2 »).
+    seen: dict[str, int] = {}
+    unique: list[str] = []
+    for name in names:
+        if name in seen:
+            seen[name] += 1
+            unique.append(f"{name}.{seen[name]}")
+        else:
+            seen[name] = 0
+            unique.append(name)
+    data = [[r.values[i] if i < len(r.values) else None for i in indices] for r in data_rows]
+    return TableGuess(
+        header_row=header.number,
+        confidence=confidence,
+        columns=unique,
+        column_indices=indices,
+        data=data,
+        title_rows=titles,
+        blank_rows=blank,
+        formula_rows=formula,
+        total_rows=total,
+        unnamed_columns=unnamed,
+        dropped_columns=dropped,
+    )
+
+
+# ---------------------------------------------------------------------------- lecture Excel
+
+
+def _read_sheets(source: Path | bytes, max_rows: int, max_cols: int) -> dict[str, list[_Row]]:
+    """Valeurs (résultats en cache des formules) et repérage des formules, feuille par feuille."""
+    import openpyxl
+
+    def open_wb(data_only: bool):
+        handle = io.BytesIO(source) if isinstance(source, bytes) else source
+        return openpyxl.load_workbook(handle, read_only=True, data_only=data_only)
+
+    values_wb, formulas_wb = open_wb(True), open_wb(False)
+    try:
+        out: dict[str, list[_Row]] = {}
+        for name in values_wb.sheetnames:
+            ws_v, ws_f = values_wb[name], formulas_wb[name]
+            rows: list[_Row] = []
+            limit = max_rows + HEADER_SCAN_ROWS + 1
+            iter_v = ws_v.iter_rows(min_row=1, max_col=max_cols, values_only=True)
+            iter_f = ws_f.iter_rows(min_row=1, max_col=max_cols, values_only=True)
+            for number, (vals, forms) in enumerate(zip(iter_v, iter_f), start=1):
+                if number > limit:
+                    break
+                values = list(vals)
+                flags = [_is_formula(v) for v in forms]
+                flags += [False] * (len(values) - len(flags))
+                flags = flags[: len(values)]
+                # Le mode lecture seule complète chaque ligne jusqu'à max_col : on retire la fin vide.
+                end = len(values)
+                while end and _is_empty(values[end - 1]) and not flags[end - 1]:
+                    end -= 1
+                rows.append(_Row(number=number, values=values[:end], formulas=flags[:end]))
+            while rows and rows[-1].is_blank() and not any(rows[-1].formulas):
+                rows.pop()
+            out[name] = rows
+        return out
+    finally:
+        values_wb.close()
+        formulas_wb.close()
+
+
+def scan_workbook(source: Path | bytes, max_rows: int, max_cols: int) -> list[SheetScan]:
+    scans: list[SheetScan] = []
+    for name, rows in _read_sheets(source, max_rows, max_cols).items():
+        found = guess_header(rows)
+        guess = build_table(rows, *found) if found else None
+        scans.append(SheetScan(name=name, rows=rows, guess=guess))
+    return scans
+
+
+def recommended_sheet(scans: list[SheetScan]) -> SheetScan | None:
+    """Feuille qui ressemble le plus à un tableau de données (la première en cas d'égalité)."""
+    best: SheetScan | None = None
+    for scan in scans:
+        if best is None or scan.score > best.score:
+            best = scan
+    return best
+
+
+def _raw_preview(rows: list[_Row]) -> list[dict[str, Any]]:
+    out = []
+    for row in rows[:PREVIEW_RAW_ROWS]:
+        out.append({"row": row.number, "cells": [_cell_json(v) for v in row.values[:PREVIEW_MAX_COLS]]})
+    return out
+
+
+# ---------------------------------------------------------------------------- lecture CSV
+
+
+def _csv_frame(source: Path | bytes, header_row: int, max_rows: int) -> pd.DataFrame:
+    handle = io.BytesIO(source) if isinstance(source, bytes) else source
+    return pd.read_csv(handle, skiprows=header_row - 1, nrows=max_rows + 1)
+
+
+def _csv_raw_preview(source: Path | bytes) -> list[dict[str, Any]]:
+    handle = io.BytesIO(source) if isinstance(source, bytes) else source
+    raw = pd.read_csv(handle, header=None, nrows=PREVIEW_RAW_ROWS, dtype=str, keep_default_na=False,
+                      on_bad_lines="skip", engine="python")
+    return [
+        {"row": i + 1, "cells": [None if v == "" else v[:80] for v in row[:PREVIEW_MAX_COLS]]}
+        for i, row in enumerate(raw.values.tolist())
+    ]
+
+
+# ---------------------------------------------------------------------------- API du service
+
+
+class StructureService:
+    def __init__(self, settings):
+        self.settings = settings
+
+    @property
+    def _max_cols(self) -> int:
+        return self.settings.max_columns + 50
+
+    def inspect(self, source: Path | bytes, extension: str) -> dict[str, Any]:
+        """Lecture seule (rien n'est enregistré) : feuilles, en-tête détecté, aperçu brut."""
+        if extension == ".csv":
+            return {
+                "format": "csv",
+                "sheets": [
+                    {
+                        "name": None,
+                        "header_row": 1,
+                        "header_confidence": "haute",
+                        "columns": [],
+                        "data_rows": None,
+                        "recommended": True,
+                        "preview": _csv_raw_preview(source),
+                    }
+                ],
+            }
+        if extension != ".xlsx":
+            return {"format": extension.lstrip("."), "sheets": []}
+        scans = scan_workbook(source, self.settings.max_rows, self._max_cols)
+        best = recommended_sheet(scans)
+        sheets = []
+        for scan in scans:
+            g = scan.guess
+            sheets.append(
+                {
+                    "name": scan.name,
+                    "header_row": g.header_row if g else None,
+                    "header_confidence": g.confidence if g else "faible",
+                    "columns": g.columns[:30] if g else [],
+                    "data_rows": len(g.data) if g else 0,
+                    "recommended": scan is best,
+                    "preview": _raw_preview(scan.rows),
+                }
+            )
+        return {"format": "xlsx", "sheets": sheets}
+
+    def prepare_working_copy(
+        self, working_path: Path, extension: str, sheet_name: str | None, header_row: int | None
+    ) -> dict[str, Any] | None:
+        """Choisit la feuille et l'en-tête, réécrit la COPIE DE TRAVAIL si besoin et décrit la lecture.
+
+        Renvoie None pour les formats sans structure à choisir (.sav). L'original n'est pas touché.
+        """
+        if header_row is not None and header_row < 1:
+            raise StructureError("bad_header_row", "La ligne d'en-tête doit être un nombre supérieur ou égal à 1.")
+        if extension == ".csv":
+            return self._prepare_csv(working_path, header_row)
+        if extension == ".xlsx":
+            return self._prepare_xlsx(working_path, sheet_name, header_row)
+        return None
+
+    def _prepare_csv(self, working_path: Path, header_row: int | None) -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "format": "csv",
+            "sheet_name": None,
+            "sheet_mode": None,
+            "sheets": [],
+            "header_row": header_row or 1,
+            "header_mode": "choisie" if header_row else "défaut",
+            "header_confidence": "haute",
+            "title_rows": 0,
+            "blank_rows": 0,
+            "formula_rows": 0,
+            "total_rows": 0,
+            "dropped_columns": 0,
+            "rewritten": False,
+        }
+        if header_row and header_row > 1:
+            frame = _csv_frame(working_path, header_row, self.settings.max_rows)
+            frame.to_csv(working_path, index=False)
+            info["rewritten"] = True
+            info["title_rows"] = header_row - 1
+        return info
+
+    def _prepare_xlsx(self, working_path: Path, sheet_name: str | None, header_row: int | None) -> dict[str, Any]:
+        scans = scan_workbook(working_path, self.settings.max_rows, self._max_cols)
+        if not scans:
+            raise StructureError("empty_workbook", "Le classeur ne contient aucune feuille lisible.")
+        if sheet_name is not None:
+            scan = next((s for s in scans if s.name == sheet_name), None)
+            if scan is None:
+                raise StructureError("unknown_sheet", f"Feuille introuvable dans le classeur : « {sheet_name} ».")
+            sheet_mode = "choisie"
+        elif len(scans) == 1:
+            scan, sheet_mode = scans[0], "unique"
+        else:
+            scan, sheet_mode = recommended_sheet(scans) or scans[0], "auto"
+
+        if header_row is not None:
+            pos = next((i for i, r in enumerate(scan.rows) if r.number == header_row), None)
+            if pos is None or scan.rows[pos].is_blank():
+                raise StructureError(
+                    "bad_header_row", f"La ligne {header_row} de la feuille « {scan.name} » est vide ou hors du tableau."
+                )
+            guess = build_table(scan.rows, pos, "haute")
+            header_mode = "choisie"
+        else:
+            if scan.guess is None:
+                raise StructureError("empty_sheet", f"La feuille « {scan.name} » ne contient aucune donnée.")
+            guess = scan.guess
+            header_mode = "détectée"
+
+        first_filled = next((r.number for r in scan.rows if not r.is_blank()), 1)
+        is_default = (
+            scan is scans[0]
+            and guess.header_row == first_filled
+            and guess.blank_rows == 0
+            and guess.formula_rows == 0
+            and guess.total_rows == 0
+            and guess.dropped_columns == 0
+            and not guess.unnamed_columns
+        )
+        if not is_default:
+            frame = pd.DataFrame(guess.data, columns=guess.columns)
+            frame.to_excel(working_path, index=False, engine="openpyxl")
+        return {
+            "format": "xlsx",
+            "sheet_name": scan.name,
+            "sheet_mode": sheet_mode,
+            "sheets": [
+                {"name": s.name, "data_rows": len(s.guess.data) if s.guess else 0,
+                 "columns": len(s.guess.columns) if s.guess else 0}
+                for s in scans
+            ],
+            "header_row": guess.header_row,
+            "header_mode": header_mode,
+            "header_confidence": guess.confidence,
+            "title_rows": guess.title_rows,
+            "blank_rows": guess.blank_rows,
+            "formula_rows": guess.formula_rows,
+            "total_rows": guess.total_rows,
+            "dropped_columns": guess.dropped_columns,
+            "unnamed_columns": guess.unnamed_columns,
+            "rewritten": not is_default,
+        }

@@ -25,6 +25,7 @@ from app.schemas.analysis import (
     DatasetRowsOut,
     DuplicateRow,
     DuplicatesOut,
+    FileStructure,
     RulesProfileInfo,
     ScoreBreakdown,
     SpssDictionary,
@@ -42,13 +43,14 @@ from app.services.profiling_service import ProfilingService
 from app.services.report_service import ReportService
 from app.services.scoring_service import ScoringService
 from app.services.spss_service import SpssService
+from app.services.structure_service import StructureService
 from app.services.validation_service import ValidationService
 from app.services.working_copy_service import WorkingCopyService
 from app.services.yaml_rules_service import YamlRulesService
 
 logger = logging.getLogger(__name__)
 
-# Résultat du calcul : (chargé, profil, anomalies, score, aperçu, colonnes, id, raison).
+# Résultat du calcul : (chargé, profil, anomalies, score, aperçu, colonnes, id, raison, structure).
 _Computed = tuple
 
 # Sémaphore partagé par tout le processus, recréé seulement si la limite change.
@@ -86,14 +88,21 @@ class AnalysisService:
         self.working = WorkingCopyService(settings, db)
         self.cases = self.corrections.cases
         self.reports = ReportService(settings, db)
+        self.structure = StructureService(settings)
 
     async def create_from_upload(
         self,
         upload: UploadFile,
         id_column: str | None = None,
         rules_profile: str | None = None,
+        sheet_name: str | None = None,
+        header_row: int | None = None,
     ) -> AnalysisDetail:
-        """`rules_profile` : None / « auto » (détection d'après les colonnes), « aucun », ou l'id d'un profil."""
+        """`rules_profile` : None / « auto » (détection d'après les colonnes), « aucun », ou l'id d'un profil.
+
+        `sheet_name` / `header_row` (numéro de ligne Excel, 1 = première) : lecture choisie par
+        l'utilisateur. Sans valeur : Excel → feuille et en-tête détectés ; CSV → en-tête ligne 1.
+        """
         # 1. Validation (taille, extension, octets magiques, archive xlsx) AVANT toute
         #    lecture par pandas/pyreadstat, puis stockage sous un nom uuid.
         stored = await self.files.save_upload(upload)
@@ -115,7 +124,7 @@ class AnalysisService:
         #    tant que le calcul n'est pas réellement terminé.
         def run() -> _Computed:
             try:
-                return self._compute(stored, id_column, rules_profile)
+                return self._compute(stored, id_column, rules_profile, sheet_name, header_row)
             finally:
                 slots.release()
 
@@ -147,7 +156,7 @@ class AnalysisService:
                 },
             ) from None
 
-        loaded, profile, detected, score, preview, columns, id_column, id_reason = computed
+        loaded, profile, detected, score, preview, columns, id_column, id_reason, structure = computed
 
         analysis = Analysis(
             id=stored.analysis_id,
@@ -170,6 +179,7 @@ class AnalysisService:
             preview_json=json.dumps(preview, ensure_ascii=False),
             id_column=id_column,
             id_column_reason=id_reason,
+            structure_json=json.dumps(structure, ensure_ascii=False) if structure else None,
         )
         self.db.add(analysis)
 
@@ -197,10 +207,24 @@ class AnalysisService:
 
         return self._to_detail(analysis, profile, score, preview, columns, anomaly_rows)
 
-    def _compute(self, stored, id_column: str | None, rules_profile: str | None = None) -> _Computed:
+    def _compute(
+        self,
+        stored,
+        id_column: str | None,
+        rules_profile: str | None = None,
+        sheet_name: str | None = None,
+        header_row: int | None = None,
+    ) -> _Computed:
         """Partie purement calculatoire (aucune écriture en base) : exécutée dans un thread."""
+        # Feuille et ligne d'en-tête : la copie de travail devient un tableau simple (l'original
+        # n'est pas touché). Les lectures suivantes de la copie restent donc inchangées.
+        structure = self.structure.prepare_working_copy(
+            stored.working_path, get_extension(stored.stored_filename), sheet_name, header_row
+        )
         loaded = self.files.load_dataset(stored.working_path)
         df = loaded.dataframe
+        if structure is not None and "unnamed_columns" not in structure:
+            structure["unnamed_columns"] = [str(c) for c in df.columns if str(c).startswith("Unnamed:")]
         self.files.check_limits(df)  # nombre maximal de lignes / colonnes
 
         # Colonne identifiant : celle demandée si elle existe, sinon détection automatique
@@ -232,7 +256,7 @@ class AnalysisService:
         score = self.profile_rules.score(self.scoring, profile, df, active, detected)
         preview = self.profiling.preview(df)
         columns = [str(c) for c in df.columns]
-        return (loaded, profile, detected, score, preview, columns, id_column, id_reason)
+        return (loaded, profile, detected, score, preview, columns, id_column, id_reason, structure)
 
     def list_analyses(self) -> list[AnalysisSummary]:
         rows = self.db.query(Analysis).order_by(Analysis.created_at.desc()).all()
@@ -443,7 +467,17 @@ class AnalysisService:
             dictionary=dictionary,
             source_format=self._source_format(row),
             rules_profile=self._rules_profile(row),
+            structure=self._structure(row),
         )
+
+    @staticmethod
+    def _structure(row: Analysis) -> FileStructure | None:
+        if not getattr(row, "structure_json", None):
+            return None
+        try:
+            return FileStructure.model_validate_json(row.structure_json)
+        except ValueError:
+            return None
 
     @staticmethod
     def _rules_profile(row: Analysis) -> RulesProfileInfo | None:

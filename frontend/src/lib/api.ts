@@ -137,6 +137,42 @@ export interface RulesProfileOption {
   min_columns: number;
 }
 
+/** Comment le fichier a été lu : feuille, ligne d'en-tête, lignes écartées. */
+export interface FileStructure {
+  format: string;
+  sheet_name?: string | null;
+  /** « unique », « auto » (feuille recommandée) ou « choisie ». */
+  sheet_mode?: string | null;
+  sheets: { name: string; data_rows: number; columns: number }[];
+  /** Numéro de ligne dans le fichier (1 = première). */
+  header_row: number;
+  /** « défaut », « détectée » ou « choisie ». */
+  header_mode: string;
+  header_confidence: string;
+  title_rows: number;
+  blank_rows: number;
+  formula_rows: number;
+  total_rows: number;
+  dropped_columns: number;
+  unnamed_columns: string[];
+  rewritten: boolean;
+}
+
+export interface SheetInspection {
+  name: string | null;
+  header_row: number | null;
+  header_confidence: string;
+  columns: string[];
+  data_rows: number | null;
+  recommended: boolean;
+  preview: { row: number; cells: (string | number | boolean | null)[] }[];
+}
+
+export interface FileInspection {
+  format: string;
+  sheets: SheetInspection[];
+}
+
 export interface AnalysisDetail extends AnalysisSummary {
   score?: ScoreBreakdown | null;
   profile?: DatasetProfile | null;
@@ -148,6 +184,8 @@ export interface AnalysisDetail extends AnalysisSummary {
   source_format?: string | null;
   /** Profil de règles métier appliqué (ex. « Cybersécurité ») ; null = aucun. */
   rules_profile?: RulesProfileInfo | null;
+  /** Lecture du fichier ; absent pour les analyses antérieures et les fichiers SPSS. */
+  structure?: FileStructure | null;
 }
 
 export interface AnalysisCreateResponse {
@@ -319,11 +357,15 @@ export function createAnalysisWithProgress(
   onUploaded: () => void,
   /** « auto » (défaut), « aucun » ou l'id d'un profil de règles. */
   rulesProfile?: string,
+  /** Lecture choisie : feuille du classeur, ligne d'en-tête (1 = première). */
+  reading?: { sheetName?: string | null; headerRow?: number | null },
 ): Promise<AnalysisCreateResponse> {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append("file", file);
     if (rulesProfile) form.append("rules_profile", rulesProfile);
+    if (reading?.sheetName) form.append("sheet_name", reading.sheetName);
+    if (reading?.headerRow) form.append("header_row", String(reading.headerRow));
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_URL}/analyses`);
     xhr.upload.onprogress = (e) => {
@@ -348,6 +390,34 @@ export function createAnalysisWithProgress(
     };
     xhr.send(form);
   });
+}
+
+/** Lecture seule avant l'analyse : feuilles, ligne d'en-tête détectée, aperçu brut (rien n'est enregistré). */
+export async function inspectFile(file: File): Promise<FileInspection> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_URL}/analyses/inspect`, { method: "POST", body: form });
+  return handle<FileInspection>(res);
+}
+
+/** Phrase décrivant la lecture du fichier (section A, page d'import). */
+export function describeStructure(s: FileStructure): string {
+  const parts: string[] = [];
+  if (s.sheet_name) {
+    const how = s.sheet_mode === "choisie" ? "choisie" : s.sheet_mode === "auto" ? "recommandée" : "unique";
+    parts.push(`feuille « ${s.sheet_name} » (${how}${s.sheets.length > 1 ? ` parmi ${s.sheets.length}` : ""})`);
+  }
+  const header = s.header_mode === "choisie" ? "choisie" : s.header_mode === "détectée" ? "détectée" : "par défaut";
+  parts.push(`en-têtes ligne ${s.header_row} (${header})`);
+  const skipped: string[] = [];
+  if (s.title_rows) skipped.push(`${s.title_rows} ligne(s) de titre`);
+  if (s.blank_rows) skipped.push(`${s.blank_rows} ligne(s) vide(s)`);
+  if (s.formula_rows) skipped.push(`${s.formula_rows} ligne(s) de formules sans données`);
+  if (s.total_rows) skipped.push(s.total_rows === 1 ? "la ligne TOTAL" : `la ligne TOTAL et ${s.total_rows - 1} ligne(s) suivante(s)`);
+  if (s.dropped_columns) skipped.push(`${s.dropped_columns} colonne(s) vide(s)`);
+  let text = parts.join(" · ");
+  if (skipped.length) text += ` · écartés : ${skipped.join(", ")}`;
+  return text;
 }
 
 /** « Résumé des modifications » : Avant → Après de la copie de travail. */

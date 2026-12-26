@@ -146,6 +146,54 @@ class RulesProfileInfo(BaseModel):
     rules_broken: int = 0
 
 
+class SheetSummary(BaseModel):
+    name: str
+    data_rows: int = 0
+    columns: int = 0
+
+
+class FileStructure(BaseModel):
+    """Comment le fichier a été lu : feuille, ligne d'en-tête, lignes écartées."""
+
+    format: str
+    sheet_name: str | None = None
+    # « unique » (une seule feuille), « auto » (feuille recommandée), « choisie » (par l'utilisateur)
+    sheet_mode: str | None = None
+    sheets: list[SheetSummary] = Field(default_factory=list)
+    header_row: int = 1  # numéro de ligne dans le fichier (1 = première)
+    header_mode: str = "défaut"  # « défaut », « détectée », « choisie »
+    header_confidence: str = "haute"  # « haute » / « faible »
+    title_rows: int = 0
+    blank_rows: int = 0
+    formula_rows: int = 0
+    total_rows: int = 0
+    dropped_columns: int = 0
+    unnamed_columns: list[str] = Field(default_factory=list)
+    rewritten: bool = False
+
+
+class RawPreviewRow(BaseModel):
+    row: int
+    cells: list[Any] = Field(default_factory=list)
+
+
+class SheetInspection(BaseModel):
+    name: str | None = None
+    header_row: int | None = None
+    header_confidence: str = "haute"
+    columns: list[str] = Field(default_factory=list)
+    data_rows: int | None = None
+    recommended: bool = False
+    preview: list[RawPreviewRow] = Field(default_factory=list)
+
+
+class FileInspection(BaseModel):
+    """Lecture seule avant l'analyse (rien n'est enregistré)."""
+
+    format: str
+    sheets: list[SheetInspection] = Field(default_factory=list)
+
+
 class RulesProfileOption(BaseModel):
     """Profil proposé à l'import."""
 
@@ -167,6 +215,8 @@ class AnalysisDetail(AnalysisSummary):
     source_format: str | None = None
     # Profil de règles métier appliqué (None = aucun, comportement habituel).
     rules_profile: RulesProfileInfo | None = None
+    # Lecture du fichier (feuille, en-tête) ; None pour les analyses antérieures et les .sav.
+    structure: FileStructure | None = None
 
 
 class DatasetRow(BaseModel):
