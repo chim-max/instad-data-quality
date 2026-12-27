@@ -36,6 +36,7 @@ from app.services.anomaly_service import AnomalyService, detect_id_column
 from app.services.coherence_service import CoherenceService
 from app.services.comparison_service import ComparisonService
 from app.services.correction_service import CorrectionService
+from app.services import excel_audit_service as excel_audit
 from app.services.file_service import FileService
 from app.services.format_service import FormatService
 from app.services.outlier_service import OutlierService
@@ -233,7 +234,11 @@ class AnalysisService:
         # Feuille et ligne d'en-tête : la copie de travail devient un tableau simple (l'original
         # n'est pas touché). Les lectures suivantes de la copie restent donc inchangées.
         structure = structure_override or self.structure.prepare_working_copy(
-            stored.working_path, get_extension(stored.stored_filename), sheet_name, header_row
+            stored.working_path,
+            get_extension(stored.stored_filename),
+            sheet_name,
+            header_row,
+            original_path=stored.original_path,
         )
         loaded = self.files.load_dataset(stored.working_path)
         df = loaded.dataframe
@@ -252,22 +257,26 @@ class AnalysisService:
         # Profil de règles métier (ex. journaux de sécurité) : choisi à l'import ou détecté d'après
         # les colonnes. Aucun profil reconnu → rien n'est ajouté (comportement habituel).
         active = resolve_profile(df.columns, rules_profile)
-        exempt = self.profile_rules.missing_exempt(df, active)
+        # Excel : une formule sans résultat enregistré n'est pas une valeur manquante.
+        uncached = excel_audit.uncached_exempt(structure)
+        exempt = excel_audit.merge_exempt(self.profile_rules.missing_exempt(df, active), uncached)
         detected = self.anomalies.detect_all(df, id_column=id_column, missing_exempt=exempt)
         detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
         detected.extend(self.coherence.detect_all(df))
         detected.extend(self.formats.detect_all(df))  # balises HTML, dates invalides
         detected.extend(self.yaml_rules.detect_all(df))
         detected.extend(self.profile_rules.detect_all(df, active))
+        # Excel : formules, ligne TOTAL, récapitulatif, erreurs Excel (lus à l'import, sur l'original).
+        detected.extend(excel_audit.detect(structure, df))
         # Prefer YAML-guided columns for outliers when configured
         preferred = self.yaml_rules.preferred_iqr_columns()
-        excluded = self.yaml_rules.excluded_columns()
+        excluded = list(self.yaml_rules.excluded_columns()) + excel_audit.outlier_excluded(structure)
         numeric_hint = None
         if preferred:
             numeric_hint = [c for c in preferred if c in df.columns and c not in excluded]
         detected.extend(self.outliers.detect_all(df, columns=numeric_hint, exclude=excluded))
         # Complétude : cellules vides légitimes du profil de règles (ex. notes) non comptées.
-        score = self.profile_rules.score(self.scoring, profile, df, active, detected)
+        score = self.profile_rules.score(self.scoring, profile, df, active, detected, extra_exempt=uncached)
         preview = self.profiling.preview(df)
         columns = [str(c) for c in df.columns]
         return (loaded, profile, detected, score, preview, columns, id_column, id_reason, structure)

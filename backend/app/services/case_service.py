@@ -37,6 +37,7 @@ from app.models.analysis import Analysis, Anomaly, Correction, Decision
 from app.schemas.analysis import DatasetProfile, ScoreBreakdown, SpssDictionary
 from app.services.anomaly_service import AnomalyService, DetectedAnomaly
 from app.services.coherence_service import CoherenceService
+from app.services import excel_audit_service as excel_audit
 from app.services.format_service import FormatService
 from app.services.outlier_service import OutlierService
 from app.services.profile_rules_service import ProfileRulesService
@@ -58,6 +59,7 @@ SUMMARY_CATEGORIES = {
     "outlier_summary",
     "format_summary",
     "profile_summary",
+    "excel_audit_summary",
 }
 # Contrôles de format : comptent dans la dimension « validité » du score.
 FORMAT_CATEGORIES = {"html_tags", "invalid_date"}
@@ -94,6 +96,11 @@ CATEGORY_LABELS = {
     "rule_violation": "Règle métier",
     "html_tags": "Balises HTML",
     "invalid_date": "Date invalide",
+    "formula_mismatch": "Formule différente",
+    "formula_typed": "Nombre saisi parmi des formules",
+    "total_check": "Ligne TOTAL",
+    "summary_check": "Récapitulatif",
+    "excel_error": "Erreur Excel",
 }
 
 
@@ -207,6 +214,21 @@ class CaseService:
         values = "|".join(str(canon(v)) for v in df.iloc[row].tolist())
         return "row:" + hashlib.sha1(values.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _structure_dict(analysis: Analysis) -> dict[str, Any] | None:
+        if not getattr(analysis, "structure_json", None):
+            return None
+        try:
+            return json.loads(analysis.structure_json)
+        except ValueError:
+            return None
+
+    def _exempt(self, analysis: Analysis, df: pd.DataFrame, active) -> dict[str, pd.Series]:
+        """Cellules vides légitimes : profil de règles + formules Excel sans résultat enregistré."""
+        return excel_audit.merge_exempt(
+            self.profile_rules.missing_exempt(df, active), excel_audit.uncached_exempt(self._structure_dict(analysis))
+        )
+
     def live_cards(self, analysis: Analysis) -> dict[tuple[str, str | None], DetectedAnomaly] | None:
         """Cartes « colonne entière » recalculées sur la copie de travail corrigée.
 
@@ -239,9 +261,7 @@ class CaseService:
                 dictionary = None
         found: list[DetectedAnomaly] = []
         active = self.profile_rules.stored_profile(anomalies)
-        found += self.missing.detect_all(
-            view, analysis.id_column, missing_exempt=self.profile_rules.missing_exempt(view, active)
-        )
+        found += self.missing.detect_all(view, analysis.id_column, missing_exempt=self._exempt(analysis, view, active))
         if fmt is not None:  # anciennes analyses : pas de contrôle de format
             found += self.formats.detect_all(view, date_columns=list(fmt.get("date_columns") or []))
         found += self.validation.validate(view, dictionary=dictionary)
@@ -709,7 +729,7 @@ class CaseService:
             # Détecteurs « ligne par ligne » sur la seule ligne corrigée
             one = df.iloc[[row]]
             candidates: list[DetectedAnomaly] = []
-            candidates += self.missing.detect_missing(one, self.profile_rules.missing_exempt(one, active))
+            candidates += self.missing.detect_missing(one, self._exempt(analysis, one, active))
             candidates += self.validation.validate(one, dictionary=dictionary)
             candidates += self.coherence.detect_all(one)
             candidates += self.formats.detect_all(one, date_columns=date_cols)
@@ -1073,8 +1093,31 @@ class CaseService:
                     extra=extra,
                 )
             )
+        # Contrôle des formules Excel : lignes dont un constat « à vérifier » reste ouvert.
+        audit_card = next((a for a in anomalies if a.category == excel_audit.SUMMARY_CATEGORY), None)
+        if audit_card is not None:
+            extra = _extra(audit_card)
+            open_rows: set[int] = set()
+            outside = 0
+            for a in anomalies:
+                if a.category not in excel_audit.AUDIT_CATEGORIES or a.severity != "to_verify":
+                    continue
+                if a.row_index is None:
+                    outside += 1
+                elif states[a.id].status not in RESOLVED and a.row_index not in deleted:
+                    open_rows.add(int(a.row_index))
+            extra.update(flagged_rows=sorted(open_rows), outside_findings=outside)
+            detected.append(
+                DetectedAnomaly(
+                    category=audit_card.category,
+                    severity="to_verify",
+                    explanation=audit_card.explanation,
+                    extra=extra,
+                )
+            )
         active = self.profile_rules.stored_profile(anomalies)
-        return self.profile_rules.score(self.scoring, profile, view, active, detected)
+        uncached = excel_audit.uncached_exempt(self._structure_dict(analysis))
+        return self.profile_rules.score(self.scoring, profile, view, active, detected, extra_exempt=uncached)
 
 
     # ============================================================ résumé / remise à zéro

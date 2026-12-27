@@ -1,0 +1,476 @@
+# Sources (idées reprises, aucun code copié) :
+# - D. W. Barowy, E. D. Berger, B. Zorn, « ExceLint: automatically finding spreadsheet formula errors »,
+#   OOPSLA 2018 : une formule qui rompt la régularité de ses voisines est suspecte.
+# - Microsoft Excel, règles de vérification des erreurs « Formulas inconsistent with other formulas in
+#   the region » et « Formulas which omit cells in a region » :
+#   https://support.microsoft.com/en-us/excel/detect-formula-errors-in-excel
+#   https://learn.microsoft.com/office/vba/api/excel.errorcheckingoptions.inconsistentformula
+# - EuSpRIG (European Spreadsheet Risks Interest Group), travaux sur la fréquence des erreurs de
+#   tableur, par ex. « Anatomy of a Spreadsheet Failure, Analysing the EuSpRIG Horror Story Corpus »,
+#   https://arxiv.org/pdf/2609.31815
+# Les seuils (au moins 3 formules, 75 % de formules, forme de référence partagée par 60 %) sont nos
+# propres choix : ils ne viennent pas de ces sources.
+
+"""Contrôles Excel sans profil de règles : formules, ligne TOTAL, feuille récapitulative, erreurs Excel.
+
+Lecture seule de l'original : les formules sont lues comme du TEXTE (openpyxl, lecture seule) et
+comparées sous forme relative. Elles ne sont jamais calculées, exécutées ni suivies : pas de lien
+externe ouvert, pas de DDE, pas de feuille d'un autre classeur lue.
+
+Calculé une fois, à la lecture de la feuille ; rangé dans la description de la lecture
+(`structure["excel_audit"]`). Les constats « à vérifier » baissent la dimension Cohérence du score
+(dans ses 20 points) ; les erreurs Excel sont des « erreurs certaines » qui ne changent pas le score.
+
+Limites : au-delà de MAX_FORMULA_TEXTS formules par feuille, le contrôle des formules n'est pas fait
+(seules les erreurs Excel et les formules sans résultat enregistré sont comptées) ; au plus
+MAX_FINDINGS constats sont gardés par feuille.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from typing import Any
+
+import pandas as pd
+
+from app.services.anomaly_service import DetectedAnomaly
+from app.services.structure_service import SheetScan, TableGuess, _column_letter, _is_empty, _Row
+
+MAX_FINDINGS = 300
+# Colonne « de formules » : au moins 3 formules, et au moins 75 % des cellules remplies sont des formules.
+MIN_FORMULAS = 3
+FORMULA_SHARE = 0.75
+# Forme de référence : partagée par au moins 60 % des formules de la colonne.
+REFERENCE_SHARE = 0.60
+# Feuille récapitulative : au moins 3 formules, et au moins la moitié renvoient à d'autres feuilles.
+SUMMARY_SHARE = 0.5
+
+EXCEL_ERRORS = {"#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA", "#SPILL!", "#CALC!"}
+
+# Catégories (liste F) et synthèse.
+FORMULA_MISMATCH = "formula_mismatch"
+FORMULA_TYPED = "formula_typed"
+TOTAL_CHECK = "total_check"
+SUMMARY_CHECK = "summary_check"
+EXCEL_ERROR = "excel_error"
+SUMMARY_CATEGORY = "excel_audit_summary"
+AUDIT_CATEGORIES = {FORMULA_MISMATCH, FORMULA_TYPED, TOTAL_CHECK, SUMMARY_CHECK, EXCEL_ERROR}
+
+KIND_LABELS = {
+    "formule_differente": "formule différente du reste de la colonne",
+    "nombre_saisi": "nombre saisi à la main dans une colonne de formules",
+    "somme_incomplete": "somme du TOTAL qui ne couvre pas toutes les lignes",
+    "somme_autre_colonne": "somme du TOTAL portant sur une autre colonne",
+    "total_saisi": "total saisi à la main",
+    "recap_saisi": "nombre saisi à la main dans le récapitulatif",
+    "recap_meme_feuille": "deux lignes du récapitulatif renvoient à la même feuille",
+    "erreur_excel": "erreur Excel affichée",
+}
+KIND_CATEGORY = {
+    "formule_differente": FORMULA_MISMATCH,
+    "nombre_saisi": FORMULA_TYPED,
+    "somme_incomplete": TOTAL_CHECK,
+    "somme_autre_colonne": TOTAL_CHECK,
+    "total_saisi": TOTAL_CHECK,
+    "recap_saisi": SUMMARY_CHECK,
+    "recap_meme_feuille": SUMMARY_CHECK,
+    "erreur_excel": EXCEL_ERROR,
+}
+
+# ---------------------------------------------------------------------------- forme relative
+
+_STRING_RE = re.compile(r'"(?:[^"]|"")*"')
+_SHEET_RE = re.compile(r"(?:'((?:[^']|'')+)'|([\w.]+))!")
+_REF_RE = re.compile(r"(?<![\w.$\"'«])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![\w(!])")
+_TOKEN_RE = re.compile(r"«([rR])(-?\d+),([cC])(-?\d+)»")
+_RANGE_RE = re.compile(r"(?<![\w.!'])\$?([A-Z]{1,3})\$?(\d{1,7}):\$?([A-Z]{1,3})\$?(\d{1,7})(?![\w(])")
+
+
+def _col_number(letters: str) -> int:
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def _parts(formula: str) -> list[tuple[bool, str]]:
+    """(est une chaîne entre guillemets, texte) : les chaînes ne sont jamais réécrites."""
+    out: list[tuple[bool, str]] = []
+    last = 0
+    for m in _STRING_RE.finditer(formula):
+        out.append((False, formula[last : m.start()]))
+        out.append((True, m.group(0)))
+        last = m.end()
+    out.append((False, formula[last:]))
+    return out
+
+
+def _clean(formula: str) -> str:
+    """Sans « = » / « + » de tête, sans espaces, en majuscules (hors chaînes)."""
+    body = formula.strip().lstrip("=").lstrip("+")
+    return "".join(text if quoted else re.sub(r"\s+", "", text).upper() for quoted, text in _parts(body))
+
+
+def sheets_referenced(formula: str, own: str | None = None) -> set[str]:
+    names: set[str] = set()
+    for quoted, text in _parts(formula):
+        if quoted:
+            continue
+        for m in _SHEET_RE.finditer(text):
+            name = (m.group(1) or "").replace("''", "'") or m.group(2)
+            if name and name != own:
+                names.add(name)
+    return names
+
+
+def relative_form(formula: str, row: int, col: int, mask_sheets: bool = False) -> str:
+    """Forme relative d'une formule écrite en (row, col) : =E7-F7 en G7 et =E8-F8 en G8 sont égales.
+
+    `mask_sheets` : le nom des feuilles citées est remplacé par « F » (récapitulatif : une ligne par feuille).
+    """
+    pieces: list[str] = []
+    for quoted, text in _parts(_clean(formula)):
+        if quoted:
+            pieces.append(text)
+            continue
+        if mask_sheets:
+            text = _SHEET_RE.sub("«F»!", text)
+
+        def sub(m: re.Match) -> str:
+            c_abs, letters, r_abs, digits = m.groups()
+            r, c = int(digits), _col_number(letters)
+            rp = f"R{r}" if r_abs else f"r{r - row}"
+            cp = f"C{c}" if c_abs else f"c{c - col}"
+            return f"«{rp},{cp}»"
+
+        pieces.append(_REF_RE.sub(sub, text))
+    return "".join(pieces)
+
+
+def formula_at(rel: str, row: int, col: int) -> str:
+    """Formule attendue en (row, col) à partir d'une forme relative (pour l'affichage)."""
+
+    def sub(m: re.Match) -> str:
+        rk, rv, ck, cv = m.groups()
+        r = int(rv) if rk == "R" else row + int(rv)
+        c = int(cv) if ck == "C" else col + int(cv)
+        if r < 1 or c < 0:
+            return "#REF!"
+        return f"{'$' if ck == 'C' else ''}{_column_letter(c)}{'$' if rk == 'R' else ''}{r}"
+
+    return "=" + _TOKEN_RE.sub(sub, rel).replace("«F»!", "…!")
+
+
+# ---------------------------------------------------------------------------- contrôle d'une feuille
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _show(value: Any) -> str:
+    if _is_number(value):
+        return format(value, ".15g").replace(".", ",")
+    return str(value)[:80]
+
+
+def _real_rows(rows: list[_Row]) -> list[_Row]:
+    """Lignes de données « réelles » : au moins 2 cellules remplies ou formules (pas une ligne « S » isolée)."""
+    return [r for r in rows if sum(1 for i, v in enumerate(r.values) if not _is_empty(v) or r.formulas[i]) >= 2]
+
+
+def audit_sheet(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
+    """Constats d'une feuille. Positions (`row`) = numéro de ligne dans la copie de travail (0 = 1re)."""
+    rows = guess.source_rows
+    findings: list[dict[str, Any]] = []
+    uncached: dict[str, list[int]] = {}
+    formula_columns: list[str] = []
+    name = scan.name
+
+    def add(kind: str, column: str | None, sheet_col: int, excel_row: int, pos: int | None, **info: Any) -> None:
+        if len(findings) < MAX_FINDINGS:
+            findings.append(
+                {"kind": kind, "column": column, "excel_column": _column_letter(sheet_col),
+                 "excel_row": excel_row, "row": pos, **info}
+            )
+
+    # 4. Erreurs Excel et 5. formules sans résultat enregistré (cellules du tableau).
+    for k, i in enumerate(guess.column_indices):
+        column = guess.columns[k]
+        for pos, r in enumerate(rows):
+            value = r.values[i] if i < len(r.values) else None
+            is_f = i < len(r.formulas) and r.formulas[i]
+            if isinstance(value, str) and value.strip().upper() in EXCEL_ERRORS:
+                add("erreur_excel", column, i, r.number, pos, value=value.strip(), formula=r.text(i))
+            elif is_f and _is_empty(value):
+                uncached.setdefault(column, []).append(pos)
+    uncached_count = sum(len(v) for v in uncached.values())
+
+    skipped = None
+    if scan.formulas_truncated:
+        skipped = "feuille trop grande : contrôle des formules non fait (seules les erreurs Excel sont signalées)"
+    else:
+        formula_cells = [(r, i) for r in rows for i in guess.column_indices if r.text(i)]
+        cross = sum(1 for r, i in formula_cells if sheets_referenced(r.text(i) or "", name))
+        summary = len(formula_cells) >= MIN_FORMULAS and cross >= SUMMARY_SHARE * len(formula_cells)
+        for k, i in enumerate(guess.column_indices):
+            if _audit_column(guess.columns[k], i, rows, summary, name, add):
+                formula_columns.append(guess.columns[k])
+        _audit_total(scan, guess, add)
+    return {
+        "version": 1,
+        "findings": findings,
+        "uncached": uncached,
+        "uncached_count": uncached_count,
+        "summary_sheet": bool(skipped is None and summary),
+        "formula_columns": formula_columns,
+        "skipped": skipped,
+    }
+
+
+def _audit_column(column: str, i: int, rows: list[_Row], summary: bool, own: str, add) -> bool:
+    """1. Formules d'une colonne comparées sous forme relative ; 3. récapitulatif. Vrai si colonne de formules."""
+    forms: list[tuple[int, _Row, str]] = []
+    typed: list[tuple[int, _Row, Any]] = []
+    for pos, r in enumerate(rows):
+        text = r.text(i)
+        if text:
+            forms.append((pos, r, relative_form(text, r.number, i, mask_sheets=summary)))
+        elif i < len(r.values) and not (i < len(r.formulas) and r.formulas[i]) and _is_number(r.values[i]):
+            typed.append((pos, r, r.values[i]))
+    if len(forms) < MIN_FORMULAS or len(forms) / (len(forms) + len(typed)) < FORMULA_SHARE:
+        return False
+    cross = summary and sum(1 for _, r, _ in forms if sheets_referenced(r.text(i) or "", own)) >= SUMMARY_SHARE * len(forms)
+    for pos, r, value in typed:
+        if cross:
+            add("recap_saisi", column, i, r.number, pos, value=_show(value),
+                reason="nombre saisi à la main parmi des formules qui renvoient aux autres feuilles")
+        else:
+            add("nombre_saisi", column, i, r.number, pos, value=_show(value),
+                reason="il ne se met pas à jour quand les autres cellules changent")
+    reference, count = Counter(rel for _, _, rel in forms).most_common(1)[0]
+    if count >= 2 and count >= REFERENCE_SHARE * len(forms):
+        for pos, r, rel in forms:
+            if rel != reference:
+                add("formule_differente", column, i, r.number, pos, value=_show(r.values[i]) if i < len(r.values) and not _is_empty(r.values[i]) else None,
+                    formula=r.text(i), expected=formula_at(reference, r.number, i), reason=f"{count} formule(s) sur {len(forms)} ont une autre forme")
+    if cross:
+        # Deux lignes (ou plus) qui renvoient à la même feuille : toutes sont signalées (on ne sait pas laquelle est fausse).
+        by_target: dict[str, list[tuple[int, _Row]]] = {}
+        for pos, r, _ in forms:
+            targets = sheets_referenced(r.text(i) or "", own)
+            if len(targets) == 1:
+                by_target.setdefault(next(iter(targets)), []).append((pos, r))
+        for target, hits in by_target.items():
+            if len(hits) < 2:
+                continue
+            for pos, r in hits:
+                others = ", ".join(str(o.number) for _, o in hits if o is not r)
+                add("recap_meme_feuille", column, i, r.number, pos, formula=r.text(i), sheet=target,
+                    reason=f"la ligne Excel {others} renvoie aussi à la feuille « {target} »")
+    return True
+
+
+def _audit_total(scan: SheetScan, guess: TableGuess, add) -> None:
+    """2. Ligne TOTAL : la somme couvre-t-elle les lignes de données ? Total saisi à la main ?"""
+    total = next((r for r in scan.rows[guess.header_pos + 1 :] if not r.is_blank() and r.is_total()), None)
+    if total is None:
+        return
+    real = _real_rows(guess.source_rows)
+    for k, i in enumerate(guess.column_indices):
+        column = guess.columns[k]
+        numbers = {r.number for r in real if i < len(r.values) and _is_number(r.values[i])}
+        # Une formule du tableau produit une valeur que le total doit prendre, même sans résultat enregistré.
+        numbers |= {r.number for r in real if r.text(i)}
+        if len(numbers) < 2:
+            continue  # colonne non numérique (libellés, dates…) : pas de total attendu
+        text = total.text(i)
+        value = total.values[i] if i < len(total.values) else None
+        letter = _column_letter(i)
+        if text:
+            if sheets_referenced(text):
+                continue  # renvoie à une autre feuille : non contrôlé
+            covered: set[int] = set()
+            other: set[str] = set()
+            for quoted, part in _parts(_clean(text)):
+                if quoted:
+                    continue
+                for m in _RANGE_RE.finditer(part):
+                    c1, r1, c2, r2 = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
+                    if c1 == c2 == letter:
+                        covered.update(range(min(r1, r2), max(r1, r2) + 1))
+                    else:
+                        other.update({c1, c2} - {letter})
+                for m in _REF_RE.finditer(_RANGE_RE.sub("", part)):
+                    if m.group(2) == letter:
+                        covered.add(int(m.group(4)))
+                    else:
+                        other.add(m.group(2))
+            if not covered and other:
+                add("somme_autre_colonne", column, i, total.number, None, formula=text,
+                    reason=f"la formule porte sur la colonne {', '.join(sorted(other))}, pas sur {letter}")
+                continue
+            missing = sorted(numbers - covered)
+            if covered and missing:
+                add("somme_incomplete", column, i, total.number, None, formula=text,
+                    missing_rows=missing[:20],
+                    reason="la formule ne prend pas les lignes Excel " + ", ".join(str(n) for n in missing[:10])
+                    + (" …" if len(missing) > 10 else ""))
+        elif _is_number(value):
+            values = [r.values[i] for r in real if i < len(r.values) and _is_number(r.values[i])]
+            add("total_saisi", column, i, total.number, None, value=_show(value),
+                reason=f"saisi à la main ; somme des lignes : {_show(round(sum(values), 6))}")
+
+
+# ---------------------------------------------------------------------------- anomalies et score
+
+
+def _audit(structure: dict[str, Any] | None) -> dict[str, Any] | None:
+    audit = (structure or {}).get("excel_audit")
+    return audit if isinstance(audit, dict) else None
+
+
+def _explain(f: dict[str, Any]) -> str:
+    where = f"ligne Excel {f['excel_row']}, colonne {f['excel_column']}"
+    col = f" (« {f['column']} »)" if f.get("column") else ""
+    kind = f["kind"]
+    if kind == "erreur_excel":
+        return f"La cellule {where}{col} affiche l'erreur Excel {f.get('value')}. Erreur certaine."
+    if kind == "formule_differente":
+        return (f"{where.capitalize()}{col} : formule différente du reste de la colonne. Ici : {f.get('formula')} ; "
+                f"attendu : {f.get('expected')} ({f.get('reason')}). À vérifier.")
+    if kind in {"somme_incomplete", "somme_autre_colonne"}:
+        return f"Ligne TOTAL ({where}){col} : {f.get('formula')} — {f.get('reason')}. À vérifier."
+    if kind == "total_saisi":
+        return f"Ligne TOTAL ({where}){col} : total {f.get('value')} {f.get('reason')}. À vérifier."
+    if kind == "recap_meme_feuille":
+        return f"Récapitulatif, {where}{col} : {f.get('formula')} — {f.get('reason')}. À vérifier."
+    label = KIND_LABELS.get(kind, kind)
+    return f"{where.capitalize()}{col} : {label} ({f.get('value')}) — {f.get('reason')}. À vérifier."
+
+
+def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedAnomaly]:
+    """Anomalies du contrôle Excel (rien pour CSV / SAV ou une analyse antérieure)."""
+    audit = _audit(structure)
+    if audit is None:
+        return []
+    results: list[DetectedAnomaly] = []
+    flagged: set[int] = set()
+    outside = 0
+    by_kind: Counter = Counter()
+    for f in audit.get("findings") or []:
+        kind = f.get("kind")
+        category = KIND_CATEGORY.get(kind)
+        if category is None:
+            continue
+        pos = f.get("row")
+        if pos is not None and not (0 <= int(pos) < len(df)):
+            continue
+        column = f.get("column") if f.get("column") in {str(c) for c in df.columns} else None
+        certain = kind == "erreur_excel"
+        by_kind[kind] += 1
+        if not certain:
+            if pos is None:
+                outside += 1
+            else:
+                flagged.add(int(pos))
+        value = f.get("value") if f.get("value") is not None else f.get("formula")
+        results.append(
+            DetectedAnomaly(
+                category=category,
+                severity="error" if certain else "to_verify",
+                column_name=column,
+                row_index=int(pos) if pos is not None else None,
+                current_value=str(value) if value is not None else None,
+                explanation=_explain(f),
+                proposed_action="correct" if certain else "verify",
+                method=f"excel_{kind}",
+                extra={k: f[k] for k in ("excel_row", "excel_column", "formula", "expected", "reason", "sheet",
+                                         "missing_rows", "kind") if f.get(k) is not None}
+                | {"outside_table": pos is None},
+            )
+        )
+    count = int(audit.get("uncached_count") or 0)
+    if results or count or audit.get("skipped"):
+        results.append(
+            DetectedAnomaly(
+                category=SUMMARY_CATEGORY,
+                severity="to_verify",
+                explanation=summary_text(by_kind, count, audit.get("skipped")),
+                proposed_action="verify",
+                method="excel_audit",
+                extra={
+                    "flagged_rows": sorted(flagged),
+                    "outside_findings": outside,
+                    "by_kind": dict(by_kind),
+                    "uncached_formulas": count,
+                    "summary_sheet": bool(audit.get("summary_sheet")),
+                    "skipped": audit.get("skipped"),
+                },
+            )
+        )
+    return results
+
+
+def summary_text(by_kind: Counter | dict, uncached: int, skipped: str | None) -> str:
+    parts = [f"{KIND_LABELS.get(k, k)} : {n}" for k, n in sorted(by_kind.items())]
+    text = "Contrôle des formules Excel : " + ("; ".join(parts) if parts else "aucun constat") + "."
+    if uncached:
+        text += f" {uncached} formule(s) sans résultat enregistré (non comptées comme valeurs manquantes)."
+    if skipped:
+        text += f" {skipped[0].upper()}{skipped[1:]}."
+    return text
+
+
+def uncached_exempt(structure: dict[str, Any] | None) -> dict[str, pd.Series]:
+    """{colonne: masque} des formules sans résultat enregistré : pas des valeurs manquantes."""
+    audit = _audit(structure)
+    if audit is None:
+        return {}
+    out: dict[str, pd.Series] = {}
+    for column, positions in (audit.get("uncached") or {}).items():
+        if positions:
+            out[str(column)] = pd.Series(True, index=pd.Index([int(p) for p in positions]))
+    return out
+
+
+def outlier_excluded(structure: dict[str, Any] | None) -> list[str]:
+    """Colonnes de formules dont une partie des résultats n'est pas enregistrée : atypiques non calculés."""
+    audit = _audit(structure)
+    if audit is None:
+        return []
+    formula_columns = set(audit.get("formula_columns") or [])
+    return [c for c, p in (audit.get("uncached") or {}).items() if p and c in formula_columns]
+
+
+def merge_exempt(*parts: dict[str, pd.Series]) -> dict[str, pd.Series]:
+    merged: dict[str, pd.Series] = {}
+    for part in parts:
+        for column, mask in part.items():
+            if column in merged:
+                index = merged[column].index.union(mask.index)
+                merged[column] = merged[column].reindex(index, fill_value=False).astype(bool) | mask.reindex(
+                    index, fill_value=False
+                ).astype(bool)
+            else:
+                merged[column] = mask
+    return merged
+
+
+def coherence_penalty(anomalies: list[DetectedAnomaly], row_count: int, weight: float) -> tuple[float, str | None]:
+    """Points retirés à la Cohérence : part des lignes avec un constat « à vérifier » (formule, total, récapitulatif)."""
+    summary = next((a for a in anomalies if a.category == SUMMARY_CATEGORY), None)
+    if summary is None:
+        return 0.0, None
+    extra = summary.extra or {}
+    rows = len(extra.get("flagged_rows") or [])
+    outside = int(extra.get("outside_findings") or 0)
+    if rows + outside == 0:
+        return 0.0, None
+    share = min(1.0, (rows + outside) / max(row_count, 1))
+    penalty = weight * share
+    kinds = {k: n for k, n in (extra.get("by_kind") or {}).items() if k != "erreur_excel"}
+    detail = "; ".join(f"{KIND_LABELS.get(k, k)} : {n}" for k, n in sorted(kinds.items()))
+    where = f"{rows} ligne(s) sur {row_count}" + (f" et {outside} constat(s) hors du tableau (ligne TOTAL)" if outside else "")
+    return penalty, f"−{penalty:.1f} point(s) : {where} avec une formule ou un total à vérifier ({detail})."

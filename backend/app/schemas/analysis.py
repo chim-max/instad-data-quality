@@ -174,6 +174,10 @@ class FileStructure(BaseModel):
     dropped_columns: int = 0
     unnamed_columns: list[str] = Field(default_factory=list)
     rewritten: bool = False
+    # Excel : formules sans résultat enregistré (fichier jamais recalculé), non comptées comme manquantes.
+    uncached_formulas: int = 0
+    # Excel : raison pour laquelle le contrôle des formules n'a pas été fait (feuille trop grande).
+    formula_audit_skipped: str | None = None
 
 
 class StructureCheck(BaseModel):

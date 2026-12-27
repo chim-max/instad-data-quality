@@ -249,11 +249,14 @@ export function DimensionBar({
   value,
   max,
   note,
+  hint,
 }: {
   label: string;
   value: number;
   max: number;
   note?: string;
+  /** Infobulle : ce qui a fait baisser la dimension. */
+  hint?: string;
 }) {
   const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
   const bar = pct >= 80 ? "bg-success" : pct >= 60 ? "bg-warning" : "bg-danger";
@@ -263,6 +266,16 @@ export function DimensionBar({
         <span className="text-label text-on-surface">
           {label}
           {note ? <span className="ml-2 text-body-sm font-normal text-on-surface-variant">({note})</span> : null}
+          {hint ? (
+            <span
+              tabIndex={0}
+              title={hint}
+              aria-label={hint}
+              className="ml-2 inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-outline text-[10px] font-semibold text-on-surface-variant"
+            >
+              i
+            </span>
+          ) : null}
         </span>
         <span className="text-body-sm tabular-nums text-on-surface-variant">
           {value} / {max}
@@ -319,6 +332,12 @@ export function categoryLabel(category: string): string {
     html_tags: "Balises HTML",
     invalid_date: "Dates invalides",
     format_summary: "Synthèse formats",
+    formula_mismatch: "Formule différente",
+    formula_typed: "Nombre saisi parmi des formules",
+    total_check: "Ligne TOTAL",
+    summary_check: "Récapitulatif",
+    excel_error: "Erreur Excel",
+    excel_audit_summary: "Synthèse formules Excel",
   };
   return map[category] ?? category;
 }

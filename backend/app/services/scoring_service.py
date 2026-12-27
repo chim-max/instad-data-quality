@@ -26,6 +26,13 @@ class ScoringService:
         coherence, coherence_note, coherence_active = self._score_coherence(
             anomalies, profile, weights["coherence"]
         )
+        # Excel : constats « à vérifier » sur les formules et totaux, dans les 20 points de la Cohérence.
+        from app.services.excel_audit_service import coherence_penalty
+
+        audit_penalty, audit_detail = coherence_penalty(anomalies, profile.row_count, weights["coherence"])
+        if audit_penalty > 0:
+            coherence = max(0.0, coherence - audit_penalty)
+            coherence_active = True
         outliers, outliers_note, outliers_active = self._score_outliers(
             anomalies, profile, weights["outliers"]
         )
@@ -40,6 +47,8 @@ class ScoringService:
             "coherence_status": "active" if coherence_active else "reserved",
             "outliers_status": "active" if outliers_active else "reserved",
         }
+        if audit_detail:
+            notes["coherence_detail"] = audit_detail
 
         error_anomalies = [a for a in anomalies if a.severity == "error"]
         if error_anomalies:

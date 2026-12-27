@@ -791,6 +791,7 @@ function AnalysisDetailView() {
                       value={score.coherence}
                       max={score.weights.coherence}
                       note={statusNote(score.notes?.coherence_status)}
+                      hint={score.notes?.coherence_detail}
                     />
                     <DimensionBar
                       label="Valeurs atypiques"
@@ -800,6 +801,24 @@ function AnalysisDetailView() {
                     />
                   </div>
                 </div>
+                {analysis.structure?.uncached_formulas ? (
+                  <div
+                    role="note"
+                    className="rounded-tile border border-warning/40 bg-warning-container px-4 py-3 text-body-sm text-on-warning-container"
+                  >
+                    <strong>
+                      {analysis.structure.uncached_formulas.toLocaleString("fr-FR")} formule(s) sans résultat enregistré.
+                    </strong>{" "}
+                    Le fichier n’a pas été recalculé dans Excel avant l’enregistrement : ces cellules ne sont pas
+                    comptées comme valeurs manquantes ni dans les atypiques.
+                  </div>
+                ) : null}
+                {analysis.structure?.formula_audit_skipped ? (
+                  <InfoBlock>Contrôle des formules : {analysis.structure.formula_audit_skipped}.</InfoBlock>
+                ) : null}
+                {score.notes?.coherence_detail ? (
+                  <p className="text-body-sm text-on-surface-variant">Cohérence : {score.notes.coherence_detail}</p>
+                ) : null}
                 <InfoBlock>
                   Phase 2 active : validité (si dictionnaire), cohérence, atypiques (IQR / Isolation
                   Forest). Les atypiques restent en « à vérifier ».
@@ -923,6 +942,11 @@ function AnalysisDetailView() {
                   <option value="duplicate_id">Identifiants dupliqués</option>
                   <option value="invalid_domain">Hors domaine (codes)</option>
                   <option value="rule_violation">Règles métier</option>
+                  <option value="formula_mismatch">Formule différente</option>
+                  <option value="formula_typed">Nombre saisi parmi des formules</option>
+                  <option value="total_check">Ligne TOTAL</option>
+                  <option value="summary_check">Récapitulatif</option>
+                  <option value="excel_error">Erreur Excel</option>
                 </select>
               </div>
             </div>
@@ -991,9 +1015,15 @@ function AnalysisDetailView() {
                 const needsJustification = anomaly.row_index != null && !alreadyDecided && caseHasOpenError(anomaly);
                 const panelOpen = validateId === anomaly.id;
                 const detailsOpen = !collapsed.has(anomaly.id);
+                const excelRow = anomaly.extra?.excel_row;
+                const excelCol = anomaly.extra?.excel_column;
                 const meta = [
                   anomaly.column_name ? `Colonne : ${anomaly.column_name}` : "Emplacement : fichier entier",
                   anomaly.row_index != null ? `Ligne ${anomaly.row_index + 1}` : null,
+                  // Contrôle des formules : emplacement dans le fichier Excel (aussi hors du tableau E : ligne TOTAL).
+                  typeof excelRow === "number" && typeof excelCol === "string"
+                    ? `Ligne Excel ${excelRow}, colonne ${excelCol}${anomaly.extra?.outside_table ? " (hors du tableau E)" : ""}`
+                    : null,
                   anomaly.current_value != null && anomaly.current_value !== ""
                     ? `Valeur observée : ${anomaly.current_value}`
                     : null,

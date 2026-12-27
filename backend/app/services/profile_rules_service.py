@@ -111,10 +111,16 @@ class ProfileRulesService:
             exempt[str(col)] = ~required
         return exempt
 
-    def completeness_profile(self, profile: Any, df: pd.DataFrame, active: ActiveProfile | None) -> Any:
+    def completeness_profile(
+        self, profile: Any, df: pd.DataFrame, active: ActiveProfile | None, extra_exempt: dict | None = None
+    ) -> Any:
         """Copie du profil de données pour le score de complétude : les cellules vides légitimes
-        du profil de règles n'y comptent plus comme manquantes (le profil affiché est inchangé)."""
-        exempt = self.missing_exempt(df, active)
+        du profil de règles n'y comptent plus comme manquantes (le profil affiché est inchangé).
+
+        `extra_exempt` : autres cellules vides légitimes (Excel : formules sans résultat enregistré)."""
+        from app.services.excel_audit_service import merge_exempt
+
+        exempt = merge_exempt(self.missing_exempt(df, active), extra_exempt or {})
         if not exempt:
             return profile
         missing = dict(profile.missing_by_column)
@@ -124,11 +130,26 @@ class ProfileRulesService:
                 missing[col] = max(0, missing[col] - legit)
         return profile.model_copy(update={"missing_by_column": missing})
 
-    def score(self, scoring: Any, profile: Any, df: pd.DataFrame, active: ActiveProfile | None, detected: list) -> Any:
+    def score(
+        self,
+        scoring: Any,
+        profile: Any,
+        df: pd.DataFrame,
+        active: ActiveProfile | None,
+        detected: list,
+        extra_exempt: dict | None = None,
+    ) -> Any:
         """Score sur 100, complétude sans les cellules vides légitimes du profil (indiqué dans la note)."""
-        adjusted = self.completeness_profile(profile, df, active)
+        adjusted = self.completeness_profile(profile, df, active, extra_exempt)
         result = scoring.compute(adjusted, detected)
-        excluded = sum(profile.missing_by_column.values()) - sum(adjusted.missing_by_column.values())
+        if extra_exempt:
+            only_profile = self.completeness_profile(profile, df, active)
+            uncached = sum(only_profile.missing_by_column.values()) - sum(adjusted.missing_by_column.values())
+            if uncached > 0:
+                result.notes["completeness"] += f" Formules sans résultat enregistré exclues : {uncached}."
+        else:
+            only_profile = adjusted
+        excluded = sum(profile.missing_by_column.values()) - sum(only_profile.missing_by_column.values())
         if active is not None and excluded > 0:
             result.notes["completeness"] += (
                 f" Cellules vides légitimes du profil « {active.profile.label} » exclues : {excluded}."

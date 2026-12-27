@@ -32,6 +32,9 @@ HEADER_SCAN_ROWS = 30
 # Lignes brutes renvoyées pour l'aperçu de la page d'import.
 PREVIEW_RAW_ROWS = 15
 PREVIEW_MAX_COLS = 15
+# Texte des formules conservé pour le contrôle des formules (lu en texte, jamais évalué).
+FORMULA_TEXT_MAX = 1000  # caractères gardés par formule
+MAX_FORMULA_TEXTS = 200_000  # formules gardées par feuille ; au-delà, contrôle des formules non fait
 TOTAL_RE = re.compile(r"^\s*(sous[\s-]*)?totaux?(\s+g[ée]n[ée]ral)?\b|^\s*totale?s?\b", re.IGNORECASE)
 
 
@@ -102,6 +105,11 @@ class _Row:
     number: int  # numéro de ligne Excel (1 = première ligne)
     values: list[Any]
     formulas: list[bool]
+    # Texte des formules (None si pas de formule, ou texte non conservé : feuille trop grande).
+    texts: list[str | None] = field(default_factory=list)
+
+    def text(self, i: int) -> str | None:
+        return self.texts[i] if i < len(self.texts) else None
 
     def filled(self) -> list[int]:
         return [i for i, v in enumerate(self.values) if not _is_empty(v)]
@@ -145,6 +153,9 @@ class TableGuess:
     # Colonnes sans nom presque vides (> 90 % de cases vides ou de formules seules) : marges, notes.
     sparse_columns: list[str] = field(default_factory=list)
     dropped_columns: int = 0
+    # Lignes lues (même ordre que `data`) : numéros Excel et formules, pour le contrôle des formules.
+    source_rows: list[_Row] = field(default_factory=list, repr=False)
+    header_pos: int = 0
 
 
 @dataclass
@@ -152,6 +163,8 @@ class SheetScan:
     name: str
     rows: list[_Row]
     guess: TableGuess | None
+    # Formules non conservées (plus de MAX_FORMULA_TEXTS) : contrôle des formules non fait.
+    formulas_truncated: bool = False
 
     @property
     def score(self) -> float:
@@ -289,18 +302,36 @@ def build_table(rows: list[_Row], header_pos: int, confidence: str) -> TableGues
         unnamed_columns=unnamed,
         sparse_columns=sparse,
         dropped_columns=dropped,
+        source_rows=data_rows,
+        header_pos=header_pos,
     )
 
 
 # ---------------------------------------------------------------------------- lecture Excel
 
 
+def _formula_text(value: Any) -> str | None:
+    """Texte d'une formule, tel qu'enregistré dans le fichier. Jamais évalué ni exécuté."""
+    if isinstance(value, str):
+        return value[:FORMULA_TEXT_MAX] if value.startswith("=") else None
+    if type(value).__name__ == "ArrayFormula":
+        text = getattr(value, "text", None)
+        return str(text)[:FORMULA_TEXT_MAX] if text else None
+    return None  # table de données : forme inconnue, pas comparée
+
+
 def _iter_sheets(
-    source: Path | bytes, max_rows: int, max_cols: int, only: set[str] | None = None
+    source: Path | bytes,
+    max_rows: int,
+    max_cols: int,
+    only: set[str] | None = None,
+    truncated: list[str] | None = None,
 ) -> Iterator[tuple[str, list[_Row]]]:
-    """Valeurs (résultats en cache des formules) et repérage des formules, UNE feuille à la fois.
+    """Valeurs (résultats en cache des formules) et formules (texte), UNE feuille à la fois.
 
     `only` : noms des feuilles à lire (les autres ne sont pas parcourues).
+    Les formules sont lues comme du texte : jamais calculées, jamais suivies (liens externes, DDE).
+    `truncated` : reçoit le nom des feuilles dont les formules n'ont pas toutes été conservées.
     """
     import openpyxl
 
@@ -318,6 +349,7 @@ def _iter_sheets(
             limit = max_rows + HEADER_SCAN_ROWS + 1
             iter_v = ws_v.iter_rows(min_row=1, max_col=max_cols, values_only=True)
             iter_f = ws_f.iter_rows(min_row=1, max_col=max_cols, values_only=True)
+            kept = 0
             for number, (vals, forms) in enumerate(zip(iter_v, iter_f), start=1):
                 if number > limit:
                     break
@@ -329,7 +361,14 @@ def _iter_sheets(
                 end = len(values)
                 while end and _is_empty(values[end - 1]) and not flags[end - 1]:
                     end -= 1
-                rows.append(_Row(number=number, values=values[:end], formulas=flags[:end]))
+                texts: list[str | None] = []
+                if any(flags[:end]):
+                    if kept < MAX_FORMULA_TEXTS:
+                        texts = [_formula_text(v) if f else None for v, f in zip(forms[:end], flags[:end])]
+                        kept += sum(1 for t in texts if t)
+                    elif truncated is not None and name not in truncated:
+                        truncated.append(name)
+                rows.append(_Row(number=number, values=values[:end], formulas=flags[:end], texts=texts))
             while rows and rows[-1].is_blank() and not any(rows[-1].formulas):
                 rows.pop()
             yield name, rows
@@ -341,10 +380,11 @@ def _iter_sheets(
 def iter_scans(
     source: Path | bytes, max_rows: int, max_cols: int, only: set[str] | None = None
 ) -> Iterator[SheetScan]:
-    for name, rows in _iter_sheets(source, max_rows, max_cols, only):
+    truncated: list[str] = []
+    for name, rows in _iter_sheets(source, max_rows, max_cols, only, truncated):
         found = guess_header(rows)
         guess = build_table(rows, *found) if found else None
-        yield SheetScan(name=name, rows=rows, guess=guess)
+        yield SheetScan(name=name, rows=rows, guess=guess, formulas_truncated=name in truncated)
 
 
 def scan_workbook(source: Path | bytes, max_rows: int, max_cols: int) -> list[SheetScan]:
@@ -470,6 +510,17 @@ def _sheet_check(name: str, guess: TableGuess) -> dict[str, Any]:
     return assess_structure(structure, guess.columns)
 
 
+# ---------------------------------------------------------------------------- contrôle des formules
+
+
+def audit_fields(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
+    """Champs « excel_audit » et « uncached_formulas » de la description de la lecture."""
+    from app.services.excel_audit_service import audit_sheet
+
+    audit = audit_sheet(scan, guess)
+    return {"uncached_formulas": audit["uncached_count"], "formula_audit_skipped": audit["skipped"], "excel_audit": audit}
+
+
 # ---------------------------------------------------------------------------- API du service
 
 
@@ -528,18 +579,24 @@ class StructureService:
         return {"format": "xlsx", "sheets": sheets}
 
     def prepare_working_copy(
-        self, working_path: Path, extension: str, sheet_name: str | None, header_row: int | None
+        self,
+        working_path: Path,
+        extension: str,
+        sheet_name: str | None,
+        header_row: int | None,
+        original_path: Path | None = None,
     ) -> dict[str, Any] | None:
         """Choisit la feuille et l'en-tête, réécrit la COPIE DE TRAVAIL si besoin et décrit la lecture.
 
-        Renvoie None pour les formats sans structure à choisir (.sav). L'original n'est pas touché.
+        Renvoie None pour les formats sans structure à choisir (.sav). L'original n'est pas touché :
+        Excel est lu depuis `original_path` (lecture seule) quand il est donné.
         """
         if header_row is not None and header_row < 1:
             raise StructureError("bad_header_row", "La ligne d'en-tête doit être un nombre supérieur ou égal à 1.")
         if extension == ".csv":
             return self._prepare_csv(working_path, header_row)
         if extension == ".xlsx":
-            return self._prepare_xlsx(working_path, sheet_name, header_row)
+            return self._prepare_xlsx(working_path, sheet_name, header_row, original_path)
         return None
 
     def _prepare_csv(self, working_path: Path, header_row: int | None) -> dict[str, Any]:
@@ -565,11 +622,15 @@ class StructureService:
             info["title_rows"] = header_row - 1
         return info
 
-    def _prepare_xlsx(self, working_path: Path, sheet_name: str | None, header_row: int | None) -> dict[str, Any]:
+    def _prepare_xlsx(
+        self, working_path: Path, sheet_name: str | None, header_row: int | None, original_path: Path | None = None
+    ) -> dict[str, Any]:
         summaries: list[dict[str, Any]] = []
         first_name: str | None = None
         scan: SheetScan | None = None
-        for current in iter_scans(working_path, self.settings.max_rows, self._max_cols):
+        # Lecture seule de l'original (la copie de travail en est encore la copie exacte à ce stade).
+        source = original_path if original_path is not None and original_path.exists() else working_path
+        for current in iter_scans(source, self.settings.max_rows, self._max_cols):
             g = current.guess
             summaries.append(
                 {"name": current.name, "data_rows": len(g.data) if g else 0, "columns": len(g.columns) if g else 0}
@@ -630,6 +691,7 @@ class StructureService:
             "unnamed_columns": guess.unnamed_columns,
             "sparse_columns": guess.sparse_columns,
             "rewritten": not is_default,
+            **audit_fields(scan, guess),
         }
 
     def extract_sheet(
@@ -673,4 +735,5 @@ class StructureService:
             "unnamed_columns": guess.unnamed_columns,
             "sparse_columns": guess.sparse_columns,
             "rewritten": True,
+            **audit_fields(scan, guess),
         }

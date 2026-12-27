@@ -172,6 +172,10 @@ export interface FileStructure {
   dropped_columns: number;
   unnamed_columns: string[];
   rewritten: boolean;
+  /** Excel : formules sans résultat enregistré (non comptées comme valeurs manquantes). */
+  uncached_formulas?: number;
+  /** Excel : contrôle des formules non fait (feuille trop grande). */
+  formula_audit_skipped?: string | null;
 }
 
 /** « Structure du fichier à vérifier » : aucun niveau de qualité n'est annoncé dans ce cas. */
