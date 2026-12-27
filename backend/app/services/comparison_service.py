@@ -362,7 +362,7 @@ class ComparisonService:
                 extra=json.loads(a.extra_json) if a.extra_json else {},
             )
             for a in anomalies
-            if a.row_index is None and a.category in {"validity_summary", "format_summary"}
+            if a.row_index is None and a.category in {"validity_summary", "format_summary", "excel_audit_summary"}
         ]
         invalid, checked, parts = ScoringService.validity_counts(cards)
         return {"invalid": invalid, "checked": checked} if parts else None

@@ -21,8 +21,10 @@ BASELINE = {
         {"completeness": 29.82, "uniqueness": 19.02, "validity": 19.95, "coherence": 0.0, "outliers": 9.77}),
     "collecte_djibouti_propre.csv": (ROOT / "data/samples", 320, 8, 100.0,
         {"completeness": 30.0, "uniqueness": 20.0, "validity": 20.0, "coherence": 20.0, "outliers": 10.0}),
-    "collecte_djibouti_anomalies.xlsx": (ROOT / "data/samples", 328, 8, 78.56,
-        {"completeness": 29.82, "uniqueness": 19.02, "validity": 19.95, "coherence": 0.0, "outliers": 9.77}),
+    # .xlsx : 78.56 → 78.58 depuis les contrôles Excel du commit C : ses 2 cellules « texte à la place d'un
+    # nombre » comptent maintenant dans la Validité (19.95 → 19.96). Le CSV identique ne change pas.
+    "collecte_djibouti_anomalies.xlsx": (ROOT / "data/samples", 328, 8, 78.58,
+        {"completeness": 29.82, "uniqueness": 19.02, "validity": 19.96, "coherence": 0.0, "outliers": 9.77}),
     "journaux_securite_test.csv": (EXTERNAL, 5060, 33, 78.53,
         {"completeness": 29.97, "uniqueness": 19.53, "validity": 19.98, "coherence": 0.0, "outliers": 9.05}),
     "donnees_financieres_test.csv": (EXTERNAL, 5060, 44, 76.9,

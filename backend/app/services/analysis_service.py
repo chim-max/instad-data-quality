@@ -263,7 +263,8 @@ class AnalysisService:
         detected = self.anomalies.detect_all(df, id_column=id_column, missing_exempt=exempt)
         detected.extend(self.validation.validate(df, dictionary=loaded.dictionary))
         detected.extend(self.coherence.detect_all(df))
-        detected.extend(self.formats.detect_all(df))  # balises HTML, dates invalides
+        # balises HTML, dates invalides ; Excel : date future « à vérifier », sauf colonne d’échéance
+        detected.extend(self.formats.detect_all(df, future_check=excel_audit.has_audit(structure)))
         detected.extend(self.yaml_rules.detect_all(df))
         detected.extend(self.profile_rules.detect_all(df, active))
         # Excel : formules, ligne TOTAL, récapitulatif, erreurs Excel (lus à l'import, sur l'original).

@@ -344,6 +344,10 @@ export function categoryLabel(category: string): string {
     duplicate_value: "Valeur en double",
     row_repeated: "Ligne répétée",
     spelling_variant: "Variante d’écriture",
+    date_order: "Ordre des dates",
+    date_far: "Date loin des autres",
+    conditional_empty: "Vide conditionnel",
+    isolated_row: "Ligne isolée",
   };
   return map[category] ?? category;
 }

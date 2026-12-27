@@ -107,6 +107,10 @@ CATEGORY_LABELS = {
     "duplicate_value": "Valeur en double",
     "row_repeated": "Ligne répétée",
     "spelling_variant": "Variante d'écriture",
+    "date_order": "Ordre des dates",
+    "date_far": "Date loin des autres",
+    "conditional_empty": "Vide conditionnel",
+    "isolated_row": "Ligne isolée",
 }
 
 
@@ -269,7 +273,9 @@ class CaseService:
         active = self.profile_rules.stored_profile(anomalies)
         found += self.missing.detect_all(view, analysis.id_column, missing_exempt=self._exempt(analysis, view, active))
         if fmt is not None:  # anciennes analyses : pas de contrôle de format
-            found += self.formats.detect_all(view, date_columns=list(fmt.get("date_columns") or []))
+            found += self.formats.detect_all(
+                view, date_columns=list(fmt.get("date_columns") or []), future_check=bool(fmt.get("future_check"))
+            )
         found += self.validation.validate(view, dictionary=dictionary)
         found += self.coherence.detect_all(view)
         found += self.yaml_rules.detect_all(view)
@@ -740,7 +746,9 @@ class CaseService:
             candidates += self.missing.detect_missing(one, self._exempt(analysis, one, active))
             candidates += self.validation.validate(one, dictionary=dictionary)
             candidates += self.coherence.detect_all(one)
-            candidates += self.formats.detect_all(one, date_columns=date_cols)
+            candidates += self.formats.detect_all(
+                one, date_columns=date_cols, future_check=bool((fmt_info or {}).get("future_check"))
+            )
             candidates += self.yaml_rules.detect_all(one)
             for det in candidates:
                 if det.category in SUMMARY_CATEGORIES or det.column_name != column:
@@ -1042,7 +1050,11 @@ class CaseService:
             (_extra(a) for a in self._anomalies(analysis.id) if a.category == "format_summary"), None
         )
         if initial_fmt is not None:  # anciennes analyses : pas de contrôle de format
-            detected += self.formats.detect_all(view, date_columns=list(initial_fmt.get("date_columns") or []))
+            detected += self.formats.detect_all(
+                view,
+                date_columns=list(initial_fmt.get("date_columns") or []),
+                future_check=bool(initial_fmt.get("future_check")),
+            )
 
         anomalies = self._anomalies(analysis.id)
         states = self.states(analysis, anomalies)
@@ -1101,20 +1113,25 @@ class CaseService:
                     extra=extra,
                 )
             )
-        # Contrôle des formules Excel : lignes dont un constat « à vérifier » reste ouvert.
+        # Contrôles Excel : constats encore ouverts, répartis par dimension (validité, unicité, cohérence…).
         audit_card = next((a for a in anomalies if a.category == excel_audit.SUMMARY_CATEGORY), None)
         if audit_card is not None:
             extra = _extra(audit_card)
-            open_rows: set[int] = set()
-            outside = 0
+            items = []
             for a in anomalies:
-                if a.category not in excel_audit.AUDIT_CATEGORIES or a.severity != "to_verify":
+                if a.category not in excel_audit.AUDIT_CATEGORIES:
                     continue
-                if a.row_index is None:
-                    outside += 1
-                elif states[a.id].status not in RESOLVED and a.row_index not in deleted:
-                    open_rows.add(int(a.row_index))
-            extra.update(flagged_rows=sorted(open_rows), outside_findings=outside)
+                info = _extra(a)
+                if a.row_index is not None and (states[a.id].status in RESOLVED or a.row_index in deleted):
+                    continue
+                repeated = [p for p in (info.get("repeated_rows") or []) if p is None or int(p) not in deleted]
+                items.append((info.get("kind"), a.row_index, a.column_name, repeated or None))
+            # Positions des constats = positions d'origine : doublons exacts lus sur la copie complète, lignes
+            # supprimées retirées (la vue `view` est renumérotée après une suppression).
+            full = self.working.effective(analysis)[0]
+            kept = full.drop(index=[i for i in deleted if 0 <= i < len(full)])
+            exact = set(kept.index[kept.duplicated(keep=False)].tolist()) if len(kept) else set()
+            extra.update(excel_audit.tally_extra(excel_audit.tally(items, len(full), exact)))
             detected.append(
                 DetectedAnomaly(
                     category=audit_card.category,
@@ -1352,7 +1369,9 @@ class CaseService:
                 if kind == "format":
                     fmt = next((_extra(a) for a in anomalies if a.category == "format_summary"), None)
                     dates = list(fmt.get("date_columns") or []) if fmt else None
-                    found = self.formats.detect_all(view, date_columns=dates)
+                    found = self.formats.detect_all(
+                        view, date_columns=dates, future_check=bool((fmt or {}).get("future_check"))
+                    )
                 elif kind == "rules":
                     dictionary = None
                     if analysis.dictionary_json:

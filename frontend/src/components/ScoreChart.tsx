@@ -20,7 +20,7 @@ export function ScoreChart({ score }: { score: ScoreBreakdown }) {
     { name: "Unicité", value: score.uniqueness, max: score.weights.uniqueness },
     { name: v ? "Validité" : "Validité*", value: score.validity, max: score.weights.validity },
     { name: c ? "Cohérence" : "Cohérence*", value: score.coherence, max: score.weights.coherence },
-    { name: o ? "Atypiques" : "Atypiques*", value: score.outliers, max: score.weights.outliers },
+    { name: o ? "Plausibilité" : "Plausibilité*", value: score.outliers, max: score.weights.outliers },
   ];
 
   return (

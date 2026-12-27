@@ -24,6 +24,8 @@ HTML_ANY = r"<\s*/?\s*[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*)?/?\s*>|&(?:[A-Za-z]+|#\d+
 DATE_KEYWORDS = ("date", "naissance", "dob")
 ISO_LIKE = r"^\s*\d{4}-\d{1,2}-\d{1,2}"
 MIN_YEAR = 1900
+# Excel : une date future est « à vérifier », sauf dans une colonne d'échéance (date prévue par nature).
+DUE_RE = re.compile(r"[ée]ch[ée]ance|\bdue\b|expir|pr[ée]vu|pr[ée]vision|planifi|deadline", re.IGNORECASE)
 # Nombre maximal d'anomalies détaillées par colonne (performance UI et base).
 MAX_DETAIL_PER_COLUMN = 200
 
@@ -63,11 +65,18 @@ class FormatService:
         return found
 
     # ------------------------------------------------------------------ détection
-    def detect_all(self, df: pd.DataFrame, date_columns: list[str] | None = None) -> list[DetectedAnomaly]:
-        """`date_columns` : imposées lors d'une re-détection sur une seule ligne (sinon auto)."""
+    def detect_all(
+        self, df: pd.DataFrame, date_columns: list[str] | None = None, future_check: bool = False
+    ) -> list[DetectedAnomaly]:
+        """`date_columns` : imposées lors d'une re-détection sur une seule ligne (sinon auto).
+
+        `future_check` (classeurs Excel) : date future « à vérifier », non signalée dans une colonne d'échéance."""
         dates = self.date_columns(df) if date_columns is None else [c for c in date_columns if c in df.columns]
         html_found, html_checked, html_columns, html_total = self.detect_html(df, skip=set(dates))
-        date_found, date_checked, date_total = self.detect_dates(df, dates)
+        found_latest: list[tuple[pd.Timestamp, str]] = []
+        date_found, date_checked, date_total = self.detect_dates(df, dates, future_check, found_latest)
+        best = max(found_latest, key=lambda t: t[0]) if found_latest else None
+        latest = (best[0].date().isoformat(), best[1]) if best else None
         invalid = html_total + date_total
         details = html_found + date_found
         summary = DetectedAnomaly(
@@ -87,6 +96,8 @@ class FormatService:
                 "date_cells": date_total,
                 "html_columns": html_columns,
                 "date_columns": dates,
+                **({"future_check": True} if future_check else {}),
+                **({"latest_date": latest[0], "latest_column": latest[1]} if latest else {}),
             },
         )
         return [summary, *details]
@@ -159,8 +170,28 @@ class FormatService:
             return parsed.dt.tz_convert("UTC").dt.tz_localize(None)
         return parsed
 
-    def detect_dates(self, df: pd.DataFrame, columns: list[str]) -> tuple[list[DetectedAnomaly], int, int]:
-        """Renvoie (anomalies détaillées, cellules contrôlées, dates en défaut)."""
+    def _parse(self, raw: pd.Series, present: pd.Series) -> pd.Series:
+        if pd.api.types.is_datetime64_any_dtype(raw):
+            return self._naive(raw)
+        text = raw.astype("string")
+        # ISO d'abord (rapide sur 100 000 lignes), puis formats libres jour/mois sur le reste.
+        parsed = self._naive(pd.to_datetime(text, errors="coerce", format="ISO8601"))
+        retry = present & parsed.isna() & ~text.str.match(ISO_LIKE, na=False)
+        if retry.any():
+            parsed.loc[retry] = self._naive(pd.to_datetime(text[retry], errors="coerce", dayfirst=True, format="mixed"))
+        return self._naive(parsed)
+
+    def detect_dates(
+        self,
+        df: pd.DataFrame,
+        columns: list[str],
+        future_check: bool = False,
+        latest: list | None = None,
+    ) -> tuple[list[DetectedAnomaly], int, int]:
+        """Renvoie (anomalies détaillées, cellules contrôlées, dates en défaut).
+
+        `latest` reçoit (date la plus récente, colonne) de chaque colonne (actualité) ; dates futures et
+        avant 1900 ignorées."""
         results: list[DetectedAnomaly] = []
         checked = 0
         total = 0
@@ -169,31 +200,26 @@ class FormatService:
             raw = df[name]
             present = raw.notna() & (raw.astype(str).str.strip() != "")
             checked += int(present.sum())
-            if pd.api.types.is_datetime64_any_dtype(raw):
-                parsed = raw
-            else:
-                text = raw.astype("string")
-                # ISO d'abord (rapide sur 100 000 lignes), puis formats libres jour/mois sur le reste.
-                parsed = self._naive(pd.to_datetime(text, errors="coerce", format="ISO8601"))
-                retry = present & parsed.isna() & ~text.str.match(ISO_LIKE, na=False)
-                if retry.any():
-                    parsed.loc[retry] = self._naive(
-                        pd.to_datetime(text[retry], errors="coerce", dayfirst=True, format="mixed")
-                    )
-            parsed = self._naive(parsed)
+            parsed = self._parse(raw, present)
             unreadable = present & parsed.isna()
             too_old = present & parsed.notna() & (parsed.dt.year < MIN_YEAR)
             future = present & parsed.notna() & (parsed > today)
+            usable = parsed[present & parsed.notna() & ~future & ~too_old]
+            if latest is not None and len(usable):
+                latest.append((usable.max(), name))
+            if future_check and DUE_RE.search(str(name)):
+                future = future & False  # échéance, expiration, date prévue : une date future est normale
             bad = unreadable | too_old | future
             count = int(bad.sum())
             if count == 0:
                 continue
             total += count
             # Carte « colonne entière » : confirmer, rejeter ou ignorer toutes les dates signalées.
+            only_future = future_check and int(unreadable.sum()) + int(too_old.sum()) == 0
             results.append(
                 DetectedAnomaly(
                     category="invalid_date",
-                    severity="error",
+                    severity="to_verify" if only_future else "error",
                     column_name=name,
                     explanation=(
                         f"La colonne « {name} » contient {count} date(s) invalide(s) : "
@@ -218,15 +244,18 @@ class FormatService:
                     problem, why = "trop ancienne", f"année antérieure à {MIN_YEAR}"
                 else:
                     problem, why = "dans le futur", f"postérieure à aujourd’hui ({today.date().isoformat()})"
+                    if future_check:
+                        why += " — à vérifier"
+                certain = not (future_check and problem == "dans le futur")
                 results.append(
                     DetectedAnomaly(
                         category="invalid_date",
-                        severity="error",
+                        severity="error" if certain else "to_verify",
                         column_name=name,
                         row_index=int(idx),
                         current_value=value,
                         explanation=f"Ligne {int(idx) + 1} · « {name} » = {value} : date {problem} — {why}.",
-                        proposed_action="correct",
+                        proposed_action="correct" if certain else "verify",
                         method="date_parse",
                         extra={"problem": problem},
                     )

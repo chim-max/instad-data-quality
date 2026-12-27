@@ -20,21 +20,24 @@ class ScoringService:
             "outliers": self.settings.weight_outliers,
         }
 
+        from app.services import excel_audit_service as xl
+
         completeness = self._score_completeness(profile, weights["completeness"])
-        uniqueness = self._score_uniqueness(profile, weights["uniqueness"])
+        # Excel : chaque constat compte dans sa dimension (excel_audit_service.dimension_of).
+        excel_repeated, excel_repeated_detail = xl.uniqueness_rows(anomalies)
+        uniqueness = self._score_uniqueness(profile, weights["uniqueness"], excel_repeated)
         validity, validity_note, validity_active = self._score_validity(anomalies, weights["validity"])
         coherence, coherence_note, coherence_active = self._score_coherence(
             anomalies, profile, weights["coherence"]
         )
-        # Excel : constats « à vérifier » sur les formules et totaux, dans les 20 points de la Cohérence.
-        from app.services.excel_audit_service import coherence_penalty
-
-        audit_penalty, audit_detail = coherence_penalty(anomalies, profile.row_count, weights["coherence"])
+        # Excel : constats « à vérifier » de cohérence (formules, totaux, ordre des dates, vides conditionnels…).
+        audit_penalty, audit_detail = xl.coherence_penalty(anomalies, profile.row_count, weights["coherence"])
         if audit_penalty > 0:
             coherence = max(0.0, coherence - audit_penalty)
             coherence_active = True
+        far_rows, far_detail = xl.plausibility_rows(anomalies)
         outliers, outliers_note, outliers_active = self._score_outliers(
-            anomalies, profile, weights["outliers"]
+            anomalies, profile, weights["outliers"], far_rows
         )
 
         notes = {
@@ -49,6 +52,17 @@ class ScoringService:
         }
         if audit_detail:
             notes["coherence_detail"] = audit_detail
+        if far_detail:
+            notes["outliers_detail"] = f"{far_rows} ligne(s) avec un contrôle Excel à vérifier ({far_detail})."
+        # Taux de doublons (section D) : doublons exacts + lignes répétées repérées par les contrôles Excel.
+        repeated = profile.duplicate_row_count + excel_repeated
+        notes["duplicate_rate"] = f"{(repeated / profile.row_count * 100) if profile.row_count else 0.0:.1f}"
+        if excel_repeated:
+            notes["uniqueness_detail"] = (
+                f"{profile.duplicate_row_count} ligne(s) en double exact + {excel_repeated} ligne(s) répétée(s) "
+                f"repérée(s) par les contrôles Excel ({excel_repeated_detail}) ; l'original n'est pas compté."
+            )
+        notes.update(self.levels(profile, anomalies))
 
         error_anomalies = [a for a in anomalies if a.severity == "error"]
         if error_anomalies:
@@ -81,6 +95,9 @@ class ScoringService:
         checked = 0
         invalid = 0
         parts: list[str] = []
+        from app.services import excel_audit_service as xl
+
+        x_invalid, x_checked, _ = xl.validity_cells(anomalies)
         if summary is not None and (summary.extra or {}).get("validity_active"):
             checked += int((summary.extra or {}).get("checked_cells") or 0)
             invalid += int((summary.extra or {}).get("invalid_cells") or 0)
@@ -93,6 +110,10 @@ class ScoringService:
             checked += int((prof.extra or {}).get("checked_cells") or 0)
             invalid += int((prof.extra or {}).get("invalid_cells") or 0)
             parts.append(f"formats du profil {(prof.extra or {}).get('profile_label') or ''}".strip())
+        if x_checked > 0:
+            checked += x_checked
+            invalid += x_invalid
+            parts.append("types et formats Excel")
         return invalid, checked, parts
 
     @staticmethod
@@ -105,10 +126,10 @@ class ScoringService:
         return max(0.0, min(weight, weight * fill_rate))
 
     @staticmethod
-    def _score_uniqueness(profile: DatasetProfile, weight: float) -> float:
+    def _score_uniqueness(profile: DatasetProfile, weight: float, excel_repeated: int = 0) -> float:
         if profile.row_count == 0:
             return 0.0
-        unique_rate = 1.0 - (profile.duplicate_row_count / profile.row_count)
+        unique_rate = 1.0 - ((profile.duplicate_row_count + excel_repeated) / profile.row_count)
         return max(0.0, min(weight, weight * unique_rate))
 
     @staticmethod
@@ -161,8 +182,17 @@ class ScoringService:
         anomalies: list[DetectedAnomaly],
         profile: DatasetProfile,
         weight: float,
+        far_rows: int = 0,
     ) -> tuple[float, str, bool]:
         summary = next((a for a in anomalies if a.category == "outlier_summary"), None)
+        if far_rows:  # Excel : dates loin des autres, ajoutées aux atypiques (même pénalité douce)
+            flagged = far_rows + sum(
+                int((a.extra or {}).get("invalid_count") or 0)
+                for a in anomalies
+                if a.category in {"outlier_iqr", "outlier_iforest"} and a.row_index is None
+            )
+            rate = min(1.0, flagged / max(profile.row_count, 1))
+            return max(0.0, weight * (1.0 - 0.5 * rate)), f"10 points — plausibilité à vérifier (≈{flagged} signalement(s)).", True
         if summary is None:
             if profile.row_count < 15:
                 return (
@@ -189,3 +219,74 @@ class ScoringService:
             f"10 points — atypiques à vérifier (≈{flagged_rows} signalement(s)).",
             True,
         )
+
+    # ------------------------------------------------------------------ dimensions mesurées
+    @staticmethod
+    def levels(profile: DatasetProfile, anomalies: list[DetectedAnomaly]) -> dict[str, str]:
+        """Six dimensions : mesurée (« measured »), en partie (« partial ») ou non mesurée (« not_measured »).
+
+        Dit honnêtement ce qui a été contrôlé : 20/20 sur une dimension que rien n'a contrôlée n'est pas un bon
+        résultat. L'actualité n'a pas de points : seule la date la plus récente du fichier est indiquée."""
+        from app.services import excel_audit_service as xl
+        from app.services.coherence_service import AGE_RE, INCOME_RE, SIZE_RE
+
+        out: dict[str, str] = {}
+
+        def level(dim: str, value: str, why: str) -> None:
+            out[f"level_{dim}"] = value
+            out[f"level_{dim}_why"] = why
+
+        has_rows = profile.row_count > 0
+        level("completeness", "measured" if has_rows else "not_measured", "cellules vides comptées sur tout le tableau")
+        excel = xl.learned(anomalies)
+        level("uniqueness", "measured" if has_rows else "not_measured",
+              "lignes en double" + (" et valeurs en double des colonnes presque uniques (contrôles Excel)" if excel else ""))
+
+        _, _, parts = ScoringService.validity_counts(anomalies)
+        if any(p.startswith(("domaines SPSS", "formats du profil")) for p in parts):
+            level("validity", "measured", "valeurs comparées aux valeurs permises (" + ", ".join(parts) + ")")
+        elif parts:
+            level("validity", "partial", "formats seulement (" + ", ".join(parts) + ") : pas de liste de valeurs permises")
+        else:
+            level("validity", "not_measured", "aucun contrôle de format possible sur ces colonnes")
+
+        prof = next((a for a in anomalies if a.category == "profile_summary"), None)
+        names = [c.name for c in profile.columns]
+        rules = any(r.search(n) for n in names for r in (AGE_RE, SIZE_RE, INCOME_RE))
+        coherence_kinds = {k for k in (excel or {}).get("by_kind", {}) if xl.dimension_of(k) == "coherence"}
+        excel_ran = bool(excel) and (
+            any(int(excel.get(k) or 0) for k in ("formula_columns", "order_pairs", "conditional_rules"))
+            or bool(excel.get("total_row")) or excel.get("summary_sheet") or bool(coherence_kinds)
+        )
+        if prof is not None or rules:
+            level("coherence", "measured", "règles métier appliquées aux colonnes" + (" et contrôles Excel" if excel_ran else ""))
+        elif excel_ran:
+            level("coherence", "partial",
+                  "contrôles Excel seulement (formules, totaux, ordre des dates, vides conditionnels) : pas de règle métier")
+        else:
+            level("coherence", "not_measured", "aucune règle de cohérence ne s'applique à ces colonnes")
+
+        numeric = any(c.dtype.startswith(("int", "float", "Int", "Float")) for c in profile.columns)
+        outliers_ran = any(a.category == "outlier_summary" for a in anomalies) or (profile.row_count >= 15 and numeric)
+        if outliers_ran:
+            level("plausibility", "measured", "valeurs atypiques (IQR / Isolation Forest)"
+                  + (" et dates loin des autres (contrôles Excel)" if excel and int(excel.get("far_date_columns") or 0) else ""))
+        elif excel and int(excel.get("far_date_columns") or 0):
+            level("plausibility", "partial", "dates loin des autres seulement : trop peu de lignes ou pas de colonne numérique")
+        else:
+            level("plausibility", "not_measured", "trop peu de lignes ou pas de colonne numérique")
+
+        fmt = next((a for a in anomalies if a.category == "format_summary"), None)
+        latest = (fmt.extra or {}).get("latest_date") if fmt is not None else None
+        if latest:
+            column = (fmt.extra or {}).get("latest_column")
+            out["timeliness_latest"] = str(latest)
+            out["timeliness_column"] = str(column or "")
+            level("timeliness", "partial", "date la plus récente du fichier, indiquée sans points")
+        else:
+            level("timeliness", "not_measured", "aucune colonne de dates")
+
+        small_summary = bool(excel and excel.get("summary_sheet")) and profile.row_count < 15
+        if out["level_coherence"] == "not_measured" or small_summary:
+            out["verdict"] = "coherence_not_evaluated"
+        return out

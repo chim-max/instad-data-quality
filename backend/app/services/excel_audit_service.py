@@ -19,7 +19,9 @@ externe ouvert, pas de DDE, pas de feuille d'un autre classeur lue.
 
 Calculé une fois, à la lecture de la feuille ; rangé dans la description de la lecture
 (`structure["excel_audit"]`). Les constats « à vérifier » baissent la dimension Cohérence du score
-(dans ses 20 points) ; les erreurs Excel sont des « erreurs certaines » qui ne changent pas le score.
+(dans ses 20 points), sauf ceux qui relèvent d'une autre dimension (`dimension_of`) : types, formats et
+erreurs Excel → Validité ; doublons et lignes répétées → Unicité ; date loin des autres → Plausibilité.
+Les erreurs Excel restent des « erreurs certaines ».
 
 Limites : au-delà de MAX_FORMULA_TEXTS formules par feuille, le contrôle des formules n'est pas fait
 (seules les erreurs Excel et les formules sans résultat enregistré sont comptées) ; au plus
@@ -60,10 +62,15 @@ SIGN_UNEXPECTED = "sign_unexpected"
 DUPLICATE_VALUE = "duplicate_value"
 ROW_REPEATED = "row_repeated"
 SPELLING_VARIANT = "spelling_variant"
+DATE_ORDER = "date_order"
+DATE_FAR = "date_far"
+CONDITIONAL_EMPTY = "conditional_empty"
+ISOLATED_ROW = "isolated_row"
 SUMMARY_CATEGORY = "excel_audit_summary"
 AUDIT_CATEGORIES = {
     FORMULA_MISMATCH, FORMULA_TYPED, TOTAL_CHECK, SUMMARY_CHECK, EXCEL_ERROR,
     TYPE_MISMATCH, FORMAT_MINORITY, SIGN_UNEXPECTED, DUPLICATE_VALUE, ROW_REPEATED, SPELLING_VARIANT,
+    DATE_ORDER, DATE_FAR, CONDITIONAL_EMPTY, ISOLATED_ROW,
 }
 
 KIND_LABELS = {
@@ -82,6 +89,11 @@ KIND_LABELS = {
     "valeur_en_double": "valeur en double dans une colonne presque unique",
     "ligne_repetee": "ligne identique à une autre",
     "variante_ecriture": "variante d'écriture",
+    "ordre_inhabituel": "ordre habituel de deux dates non respecté",
+    "date_eloignee": "date loin des autres dates de la feuille",
+    "vide_inattendu": "case vide alors qu'elle est d'habitude remplie",
+    "rempli_inattendu": "case remplie alors qu'elle est d'habitude vide",
+    "ligne_isolee": "ligne isolée",
 }
 KIND_CATEGORY = {
     "formule_differente": FORMULA_MISMATCH,
@@ -99,7 +111,27 @@ KIND_CATEGORY = {
     "valeur_en_double": DUPLICATE_VALUE,
     "ligne_repetee": ROW_REPEATED,
     "variante_ecriture": SPELLING_VARIANT,
+    "ordre_inhabituel": DATE_ORDER,
+    "date_eloignee": DATE_FAR,
+    "vide_inattendu": CONDITIONAL_EMPTY,
+    "rempli_inattendu": CONDITIONAL_EMPTY,
+    "ligne_isolee": ISOLATED_ROW,
 }
+
+# Dimension du score où compte chaque constat ; les autres comptent dans la Cohérence.
+VALIDITY_KINDS = {"erreur_excel", "texte_type", "nombre_en_texte", "format_minoritaire"}
+UNIQUENESS_KINDS = {"valeur_en_double", "ligne_repetee"}
+PLAUSIBILITY_KINDS = {"date_eloignee"}
+
+
+def dimension_of(kind: str | None) -> str:
+    if kind in VALIDITY_KINDS:
+        return "validity"
+    if kind in UNIQUENESS_KINDS:
+        return "uniqueness"
+    if kind in PLAUSIBILITY_KINDS:
+        return "plausibility"
+    return "coherence"
 
 
 # Texte des cartes, en français courant : comment le contrôle a été fait, ce que cela change, que faire.
@@ -178,6 +210,31 @@ KIND_TEXT = {
         "Valeurs de la colonne comparées sans casse, espaces ni accents.",
         "Regroupements et comptages séparent deux écritures de la même valeur.",
         "Uniformiser l'écriture sur la forme la plus fréquente.",
+    ),
+    "ordre_inhabituel": (
+        "Deux colonnes de dates comparées sur toutes les feuilles analysées : la 1re vient presque toujours avant la 2de.",
+        "Un délai calculé entre ces deux dates serait négatif ; une des deux dates est peut-être mal saisie (jour et mois inversés ?).",
+        "Vérifier les deux dates dans la source et corriger celle qui est fausse.",
+    ),
+    "date_eloignee": (
+        "Dates de la colonne sur cette feuille : presque toutes sont à moins de 3 mois de la date du milieu.",
+        "Une année ou un mois mal saisi range la ligne dans la mauvaise période.",
+        "Vérifier l'année et le mois dans la source.",
+    ),
+    "vide_inattendu": (
+        "Règle apprise sur toutes les feuilles analysées : cette colonne est remplie quand l'autre colonne citée l'est (ou a cette valeur).",
+        "Une information attendue manque : la ligne paraît incomplète.",
+        "Compléter la case d'après la source, ou confirmer qu'elle doit rester vide.",
+    ),
+    "rempli_inattendu": (
+        "Règle apprise sur toutes les feuilles analysées : cette colonne reste vide quand l'autre colonne citée a cette valeur.",
+        "La case contredit l'autre colonne de la ligne : l'une des deux est peut-être fausse.",
+        "Vérifier les deux cases dans la source, puis corriger ou confirmer.",
+    ),
+    "ligne_isolee": (
+        "Ligne du tableau avec une seule cellule remplie.",
+        "Saisie égarée ou ligne commencée puis abandonnée : ses autres cases ne sont pas comptées comme manquantes.",
+        "Supprimer la ligne si c'est une saisie égarée, ou la compléter.",
     ),
 }
 
@@ -352,12 +409,14 @@ def audit_sheet(scan: SheetScan, guess: TableGuess, context: dict[str, dict] | N
     # 6 à 11. Types, formats, signes, doublons, lignes répétées, variantes (valeurs brutes de l'original).
     others = [d for name_, d in (context or {}).items() if name_ != name]
     order = list(context) if context and name in context else [name]
-    na_text = audit_values(digest(scan, guess), others, add, order)
+    values = audit_values(digest(scan, guess), others, add, order)
     return {
-        "version": 2,
+        "version": 3,
         "findings": findings,
         "uncached": uncached,
-        "na_text": na_text,
+        "na_text": values["na_text"],
+        "expected_empty": values["expected_empty"],
+        "learned": values["learned"] | {"formula_columns": len(formula_columns), "total_row": _has_total(scan, guess)},
         "uncached_count": uncached_count,
         "summary_sheet": bool(skipped is None and summary),
         "formula_columns": formula_columns,
@@ -406,6 +465,10 @@ def _audit_column(column: str, i: int, rows: list[_Row], summary: bool, own: str
                 add("recap_meme_feuille", column, i, r.number, pos, formula=r.text(i), sheet=target,
                     reason=f"la ligne Excel {others} renvoie aussi à la feuille « {target} »")
     return True
+
+
+def _has_total(scan: SheetScan, guess: TableGuess) -> bool:
+    return any(not r.is_blank() and r.is_total() for r in scan.rows[guess.header_pos + 1 :])
 
 
 def _audit_total(scan: SheetScan, guess: TableGuess, add) -> None:
@@ -467,6 +530,11 @@ def _audit(structure: dict[str, Any] | None) -> dict[str, Any] | None:
     return audit if isinstance(audit, dict) else None
 
 
+def has_audit(structure: dict[str, Any] | None) -> bool:
+    """Vrai pour une feuille Excel lue avec les contrôles Excel (faux pour CSV / SAV)."""
+    return _audit(structure) is not None
+
+
 def _explain(f: dict[str, Any]) -> str:
     if f["kind"] == "ligne_repetee":
         return f"Ligne Excel {f['excel_row']} : {f.get('reason')}. À vérifier."
@@ -495,8 +563,7 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
     if audit is None:
         return []
     results: list[DetectedAnomaly] = []
-    flagged: set[int] = set()
-    outside = 0
+    items: list[tuple[str, int | None, str | None, list | None]] = []
     by_kind: Counter = Counter()
     # Lignes déjà signalées comme doublons exacts (toutes colonnes) : pas de seconde carte « ligne répétée ».
     exact = set(df.index[df.duplicated(keep=False)].tolist()) if len(df) else set()
@@ -515,12 +582,7 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
         column = f.get("column") if f.get("column") in {str(c) for c in df.columns} else None
         certain = kind == "erreur_excel"
         by_kind[kind] += 1
-        if not certain:
-            if pos is None:
-                outside += 1
-            else:
-                # Doublons : seules les lignes répétées comptent, jamais l'original.
-                flagged.update(int(p) for p in (f.get("repeated_rows") or [pos]) if p is not None and 0 <= int(p) < len(df))
+        items.append((kind, pos, column, f.get("repeated_rows")))
         value = f.get("value") if f.get("value") is not None else f.get("formula")
         results.append(
             DetectedAnomaly(
@@ -533,36 +595,76 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
                 proposed_action="correct" if certain else "verify",
                 method=f"excel_{kind}",
                 extra={k: f[k] for k in ("excel_row", "excel_column", "formula", "expected", "reason", "sheet",
-                                         "missing_rows", "kind", "other_sheet", "group", "repeated_rows") if f.get(k) is not None}
-                | {"outside_table": pos is None}
+                                         "missing_rows", "kind", "other_sheet", "group", "repeated_rows", "pair")
+                       if f.get(k) is not None}
+                | {"outside_table": pos is None, "dimension": dimension_of(kind)}
                 | dict(zip(("check", "impact", "action"), KIND_TEXT.get(kind, ("", "", "")))),
             )
         )
     count = int(audit.get("uncached_count") or 0)
-    if results or count or audit.get("skipped"):
+    expected = sum(len(v) for v in (audit.get("expected_empty") or {}).values())
+    learned = audit.get("learned") or {}
+    if results or count or audit.get("skipped") or expected or "learned" in audit:
         results.append(
             DetectedAnomaly(
                 category=SUMMARY_CATEGORY,
                 severity="to_verify",
-                explanation=summary_text(by_kind, count, audit.get("skipped")),
+                explanation=summary_text(by_kind, count, audit.get("skipped"), expected),
                 proposed_action="verify",
                 method="excel_audit",
-                extra={
-                    "flagged_rows": sorted(flagged),
-                    "outside_findings": outside,
+                extra=tally_extra(tally(items, len(df), exact))
+                | {
                     "by_kind": dict(by_kind),
                     "uncached_formulas": count,
+                    "expected_empty": expected,
                     "summary_sheet": bool(audit.get("summary_sheet")),
                     "skipped": audit.get("skipped"),
+                    # Cellules des colonnes où un type ou un format dominant a été appris, + erreurs Excel.
+                    "checked_cells": int(learned.get("validity_checked") or 0),
+                    "learned": learned,
                 },
             )
         )
     return results
 
 
-def summary_text(by_kind: Counter | dict, uncached: int, skipped: str | None) -> str:
+def tally(items, df_len: int, exact: set[int]) -> dict[str, Any]:
+    """Constats ouverts répartis par dimension. `items` : (genre, position, colonne, lignes répétées)."""
+    out: dict[str, Any] = {"coherence": set(), "outside": 0, "validity": set(), "uniqueness": set(), "plausibility": set()}
+    for kind, pos, column, repeated in items:
+        dim = dimension_of(kind)
+        if pos is None:
+            out["outside"] += 1  # ligne TOTAL hors du tableau : cohérence
+        elif dim == "validity":
+            out["validity"].add((int(pos), column or ""))
+        elif dim == "uniqueness":
+            # Doublons : seules les lignes répétées comptent, jamais l'original ; les doublons exacts sont déjà
+            # comptés par l'unicité habituelle.
+            out["uniqueness"].update(
+                int(p) for p in (repeated or [pos]) if p is not None and 0 <= int(p) < df_len and int(p) not in exact
+            )
+        elif dim == "plausibility":
+            out["plausibility"].add(int(pos))
+        else:
+            out["coherence"].add(int(pos))
+    return out
+
+
+def tally_extra(t: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "flagged_rows": sorted(t["coherence"]),
+        "outside_findings": t["outside"],
+        "validity_cells": len(t["validity"]),
+        "uniqueness_rows": sorted(t["uniqueness"]),
+        "plausibility_rows": sorted(t["plausibility"]),
+    }
+
+
+def summary_text(by_kind: Counter | dict, uncached: int, skipped: str | None, expected: int = 0) -> str:
     parts = [f"{KIND_LABELS.get(k, k)} : {n}" for k, n in sorted(by_kind.items())]
     text = "Contrôles Excel : " + ("; ".join(parts) if parts else "aucun constat") + "."
+    if expected:
+        text += f" {expected} case(s) vide(s) attendue(s) (vide conditionnel ou ligne isolée), non comptée(s) comme manquante(s)."
     if uncached:
         text += f" {uncached} formule(s) sans résultat enregistré (non comptées comme valeurs manquantes)."
     if skipped:
@@ -576,8 +678,9 @@ def uncached_exempt(structure: dict[str, Any] | None) -> dict[str, pd.Series]:
     if audit is None:
         return {}
     out: dict[str, pd.Series] = {}
-    # Formules sans résultat enregistré, et textes saisis que pandas lit comme vides (« N/A », « #N/A »…).
-    for key in ("uncached", "na_text"):
+    # Formules sans résultat enregistré, textes saisis que pandas lit comme vides (« N/A », « #N/A »…)
+    # et vides attendus (vide conditionnel appris, autres cases d'une ligne isolée).
+    for key in ("uncached", "na_text", "expected_empty"):
         for column, positions in (audit.get(key) or {}).items():
             if positions:
                 mask = pd.Series(True, index=pd.Index(sorted({int(p) for p in positions})))
@@ -608,19 +711,64 @@ def merge_exempt(*parts: dict[str, pd.Series]) -> dict[str, pd.Series]:
     return merged
 
 
-def coherence_penalty(anomalies: list[DetectedAnomaly], row_count: int, weight: float) -> tuple[float, str | None]:
-    """Points retirés à la Cohérence : part des lignes avec un constat « à vérifier » (formule, total, récapitulatif)."""
+def _summary_extra(anomalies: list[DetectedAnomaly]) -> dict[str, Any] | None:
     summary = next((a for a in anomalies if a.category == SUMMARY_CATEGORY), None)
-    if summary is None:
+    return (summary.extra or {}) if summary is not None else None
+
+
+def _kinds_text(extra: dict[str, Any], dim: str) -> str:
+    kinds = {k: n for k, n in (extra.get("by_kind") or {}).items() if dimension_of(k) == dim}
+    return "; ".join(f"{KIND_LABELS.get(k, k)} : {n}" for k, n in sorted(kinds.items()))
+
+
+def coherence_penalty(anomalies: list[DetectedAnomaly], row_count: int, weight: float) -> tuple[float, str | None]:
+    """Points retirés à la Cohérence : part des lignes avec un constat Excel de cohérence encore ouvert."""
+    extra = _summary_extra(anomalies)
+    if extra is None:
         return 0.0, None
-    extra = summary.extra or {}
     rows = len(extra.get("flagged_rows") or [])
     outside = int(extra.get("outside_findings") or 0)
     if rows + outside == 0:
         return 0.0, None
     share = min(1.0, (rows + outside) / max(row_count, 1))
     penalty = weight * share
-    kinds = {k: n for k, n in (extra.get("by_kind") or {}).items() if k != "erreur_excel"}
-    detail = "; ".join(f"{KIND_LABELS.get(k, k)} : {n}" for k, n in sorted(kinds.items()))
     where = f"{rows} ligne(s) sur {row_count}" + (f" et {outside} constat(s) hors du tableau (ligne TOTAL)" if outside else "")
-    return penalty, f"−{penalty:.1f} point(s) : {where} avec un contrôle Excel à vérifier ({detail})."
+    return penalty, f"−{penalty:.1f} point(s) : {where} avec un contrôle Excel à vérifier ({_kinds_text(extra, 'coherence')})."
+
+
+def validity_cells(anomalies: list[DetectedAnomaly]) -> tuple[int, int, str | None]:
+    """(cellules en défaut, cellules contrôlées, détail) des contrôles Excel de validité (types, formats, erreurs)."""
+    extra = _summary_extra(anomalies)
+    if extra is None or "checked_cells" not in extra:
+        return 0, 0, None
+    invalid = int(extra.get("validity_cells") or 0)
+    # Une erreur Excel hors d'une colonne contrôlée compte aussi comme cellule contrôlée.
+    return invalid, max(int(extra.get("checked_cells") or 0), invalid), _kinds_text(extra, "validity") or None
+
+
+def uniqueness_rows(anomalies: list[DetectedAnomaly]) -> tuple[int, str | None]:
+    """Lignes répétées repérées par les contrôles Excel (hors doublons exacts, déjà comptés)."""
+    extra = _summary_extra(anomalies)
+    if extra is None:
+        return 0, None
+    rows = len(extra.get("uniqueness_rows") or [])
+    return rows, (_kinds_text(extra, "uniqueness") or None) if rows else None
+
+
+def plausibility_rows(anomalies: list[DetectedAnomaly]) -> tuple[int, str | None]:
+    extra = _summary_extra(anomalies)
+    if extra is None:
+        return 0, None
+    rows = len(extra.get("plausibility_rows") or [])
+    return rows, (_kinds_text(extra, "plausibility") or None) if rows else None
+
+
+def learned(anomalies: list[DetectedAnomaly]) -> dict[str, Any] | None:
+    """Ce que les contrôles Excel ont pu apprendre ou contrôler (pour dire si une dimension est mesurée)."""
+    extra = _summary_extra(anomalies)
+    if extra is None:
+        return None
+    out = dict(extra.get("learned") or {})
+    out["summary_sheet"] = bool(extra.get("summary_sheet"))
+    out["by_kind"] = dict(extra.get("by_kind") or {})
+    return out

@@ -10,7 +10,17 @@ Seuils (nos propres choix, fixés avant la comparaison aux fichiers de test) :
 - format dominant : au moins 10 valeurs, plus de 90 % de la même forme, forme contenant un chiffre ;
 - signe : au moins 5 nombres, plus de 95 % strictement positifs ;
 - quasi-unique : au moins 5 valeurs, au moins 90 % de valeurs distinctes (texte ou entiers seulement) ;
-- ligne répétée : au moins 3 cellules remplies, colonnes sans nom ignorées.
+- ligne répétée : au moins 3 cellules remplies, colonnes sans nom ignorées ;
+- ordre de deux colonnes de dates : au moins 20 lignes avec les deux dates (classeur entier, par nom de
+  colonne), et au moins 95 % des lignes où la 1re n'est pas après la 2de ;
+- date éloignée : au moins 10 dates dans la colonne sur la feuille, 90 % à moins de 92 jours (3 mois)
+  de la date médiane de la feuille ; les autres sont signalées ;
+- vide conditionnel : une colonne vide dans au moins 90 % des lignes où une condition est vraie
+  (autre colonne vide, ou égale à un groupe de valeurs : celles où la colonne est vide plus d'une fois sur
+  deux ; au moins 5 lignes) et remplie dans au moins 90 % des autres lignes (au moins 5) : ses vides sous la
+  condition sont « vides attendus ». Les cellules de formule de la colonne sont ignorées.
+  (Groupe de valeurs et cellules de formule : réglés après une 1re comparaison aux classeurs de test.)
+- ligne isolée : une seule cellule remplie, dans un tableau d'au moins 3 colonnes nommées.
 """
 
 from __future__ import annotations
@@ -33,6 +43,16 @@ SIGN_SHARE = 0.95
 MIN_UNIQUE = 5
 UNIQUE_SHARE = 0.90
 MIN_ROW_CELLS = 3
+MIN_ORDER = 20
+ORDER_SHARE = 0.95
+MIN_FAR = 10
+FAR_DAYS = 92
+FAR_SHARE = 0.90
+MIN_COND = 5
+COND_SHARE = 0.90
+COND_MAX_VALUES = 12
+COND_MAX_WORK = 20_000_000  # lignes × colonnes² : au-delà, vides conditionnels non appris (temps borné)
+MIN_ISOLATED_COLUMNS = 3
 
 # Textes que pandas lit comme « vide » : ici ce sont des textes saisis, pas des cases vides.
 NA_TEXTS = {"#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A",
@@ -99,13 +119,22 @@ def digest(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
         if name in unnamed:
             continue
         cells = []
+        formulas: list[int] = []
         for pos, r in enumerate(guess.source_rows):
             value = r.values[i] if i < len(r.values) else None
             formula = i < len(r.formulas) and r.formulas[i]
+            if formula:
+                formulas.append(pos)
             kind = _kind(value)
             if kind != "empty":
                 cells.append((pos, r.number, kind, _plain(value), bool(formula)))
-        columns[norm(name)] = {"name": name, "index": i, "cells": cells}
+        columns[norm(name)] = {"name": name, "index": i, "cells": cells, "formulas": formulas}  # positions des formules
+    # (position, ligne Excel, cellules remplies ou formules, colonne de la 1re cellule remplie)
+    positions = []
+    for pos, r in enumerate(guess.source_rows):
+        filled = [k for k, i in enumerate(guess.column_indices)
+                  if i < len(r.values) and (not _is_empty(r.values[i]) or (i < len(r.formulas) and r.formulas[i]))]
+        positions.append((pos, r.number, len(filled), filled[0] if filled else None))
     rows = []
     for pos, r in enumerate(guess.source_rows):
         items = []
@@ -115,16 +144,34 @@ def digest(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
             items.append(f"{norm(guess.columns[k])}={_plain(r.values[i])!r}")
         if len(items) >= MIN_ROW_CELLS:
             rows.append((pos, r.number, hashlib.sha1("|".join(sorted(items)).encode("utf-8")).hexdigest()))
-    return {"sheet": scan.name, "columns": columns, "rows": rows}
+    return {
+        "sheet": scan.name, "columns": columns, "rows": rows, "positions": positions,
+        "all_columns": [(guess.columns[k], i) for k, i in enumerate(guess.column_indices)],
+        "named": len(guess.columns) - len(unnamed),
+    }
 
 
 # ---------------------------------------------------------------------------- contrôles
 
 
-def audit_values(own: dict[str, Any], others: list[dict[str, Any]], add, order: list[str] | None = None) -> dict[str, list[int]]:
-    """6 à 11. Renvoie {colonne: positions} des textes « vides pour pandas » (N/A…), à ne pas compter manquants."""
+def audit_values(own: dict[str, Any], others: list[dict[str, Any]], add, order: list[str] | None = None) -> dict[str, Any]:
+    """6 à 15. Renvoie les textes « vides pour pandas » (N/A…) et les vides attendus, {colonne: positions},
+    à ne pas compter comme manquants, et ce qui a pu être appris (nombre de règles)."""
     na_text: dict[str, list[int]] = {}
+    expected: dict[str, list[int]] = defaultdict(list)
+    # Ligne isolée (une seule cellule remplie) : une seule carte, pas de contrôle de format ou de type en plus.
+    isolated = {pos for pos, _r, filled, _ in own.get("positions") or [] if filled == 1}
+    if own.get("named", 0) >= MIN_ISOLATED_COLUMNS and isolated:
+        report = add
+
+        def add(kind, column, i, row, pos, **info):  # noqa: F811
+            if pos not in isolated or kind == "ligne_isolee":
+                report(kind, column, i, row, pos, **info)
+
     order = order or [own["sheet"]]  # ordre des feuilles du classeur : l'original est la 1re occurrence
+    date_keys: list[str] = []
+    far_columns = 0
+    validity_checked = 0  # cellules d'une colonne où un type ou un format dominant a été appris
     for key, col in own["columns"].items():
         name, i, cells = col["name"], col["index"], col["cells"]
         pooled = list(cells) + [c for o in others for c in (o["columns"].get(key) or {}).get("cells", [])]
@@ -133,13 +180,234 @@ def audit_values(own: dict[str, Any], others: list[dict[str, Any]], add, order: 
                 na_text.setdefault(name, []).append(pos)
         dominant = _dominant(pooled)
         _types(name, i, cells, pooled, dominant, add)
+        ruled = dominant is not None
         if dominant is None:  # colonne de nombres ou de dates : le contrôle de type suffit
-            _formats(name, i, cells, pooled, add)
+            ruled = _formats(name, i, cells, pooled, add)
+        if ruled:
+            validity_checked += sum(1 for c in cells if not c[4])
         _signs(name, i, cells, pooled, add)
         _unique(name, i, key, cells, pooled, own, others, order, add)
         _variants(name, i, cells, pooled, add)
+        if dominant == "date":
+            date_keys.append(key)
+            far_columns += _far_dates(name, i, cells, add)
     _rows(own, others, order, add)
-    return na_text
+    pairs = _order(own, others, date_keys, add)
+    rules = _conditional(own, others, add, expected)
+    _isolated(own, add, expected)
+    for d in (own, *others):
+        d.pop("_by_pos", None)  # cache de calcul, pas une donnée du résumé
+    return {
+        "na_text": na_text,
+        "expected_empty": {k: sorted(set(v)) for k, v in expected.items()},
+        "learned": {"order_pairs": pairs, "conditional_rules": rules, "far_date_columns": far_columns,
+                    "validity_checked": validity_checked},
+    }
+
+
+# ---------------------------------------------------------------------------- 12 à 15
+
+
+_TEXT_DAY = re.compile(r"^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})(\s|$)")
+
+
+def _day(value: Any, kind: str = "date") -> str | None:
+    """« AAAA-MM-JJ » d'une date (heure ignorée) ; une date saisie en texte (« 26/05/26 », jour d'abord) est lue
+    comme une date, comme pour le contrôle de type. None pour une heure seule ou une date impossible."""
+    if kind == "text":
+        m = _TEXT_DAY.match(str(value).strip())
+        if not m:
+            return _day(value) if re.match(r"^\d{4}-\d{1,2}-\d{1,2}", str(value).strip()) else None
+        d, mth, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        y = y + 2000 if y < 100 else y
+        try:
+            return date(y, mth, d).isoformat()
+        except ValueError:
+            return None  # 31/02 : date impossible, signalée par le contrôle des dates
+    if kind != "date":
+        return None
+    text = str(value)[:10]
+    if not re.match(r"^\d{4}-\d{1,2}-\d{1,2}$", text):
+        return None
+    try:
+        return datetime.fromisoformat(text).date().isoformat()
+    except ValueError:
+        return None
+
+
+def _fr(day: str) -> str:
+    return f"{day[8:10]}/{day[5:7]}/{day[:4]}"
+
+
+def _real(d: dict[str, Any]) -> list[tuple[int, int]]:
+    """(position, ligne Excel) des lignes d'au moins 2 cellules remplies : une ligne isolée n'apprend rien."""
+    return [(pos, row) for pos, row, filled, _ in d.get("positions") or [] if filled >= 2]
+
+
+def _by_pos(d: dict[str, Any], key: str) -> dict[int, tuple[str, Any]]:
+    cache = d.setdefault("_by_pos", {})
+    if key not in cache:
+        cache[key] = {pos: (kind, value) for pos, _r, kind, value, _f in (d["columns"].get(key) or {}).get("cells", [])}
+    return cache[key]
+
+
+def _order(own, others, date_keys: list[str], add) -> int:
+    """12. Ordre appris de deux colonnes de dates (« facture » avant « échéance ») : lignes qui le rompent."""
+    learned = 0
+    sheets = [own, *others]
+    for a in date_keys:
+        for b in date_keys:
+            if a == b:
+                continue
+            n = before = strict = 0
+            for d in sheets:
+                da, db = _by_pos(d, a), _by_pos(d, b)
+                for pos in da.keys() & db.keys():
+                    x, y = _day(da[pos][1], da[pos][0]), _day(db[pos][1], db[pos][0])
+                    if not x or not y:
+                        continue
+                    n += 1
+                    before += x <= y
+                    strict += x < y
+            if n < MIN_ORDER or before < ORDER_SHARE * n or strict == 0:
+                continue
+            learned += 1
+            ca, cb = own["columns"][a], own["columns"][b]
+            da, db = _by_pos(own, a), _by_pos(own, b)
+            rows = {pos: row for pos, row, *_ in own.get("positions") or []}
+            for pos in sorted(da.keys() & db.keys()):
+                x, y = _day(da[pos][1], da[pos][0]), _day(db[pos][1], db[pos][0])
+                if x and y and x > y:
+                    add("ordre_inhabituel", cb["name"], cb["index"], rows.get(pos, pos), pos, value=_fr(y),
+                        pair=[ca["name"], cb["name"]],
+                        reason=f"« {ca['name']} » ({_fr(x)}) est après « {cb['name']} » ({_fr(y)}) : l'ordre habituel "
+                        f"n'est pas respecté ({round(100 * before / n)} % des {n} lignes ont « {ca['name']} » "
+                        "avant ou le même jour)")
+    return learned
+
+
+def _far_dates(name, i, cells, add) -> int:
+    """13. Date à plus de 3 mois de la date médiane de la feuille, quand presque toutes en sont proches."""
+    dated = [(pos, row, datetime.fromisoformat(day)) for pos, row, kind, value, _ in cells
+             if (day := _day(value, kind))]
+    if len(dated) < MIN_FAR:
+        return 0
+    ordered = sorted(d for _, _, d in dated)
+    median = ordered[len(ordered) // 2]
+    far = [(pos, row, d) for pos, row, d in dated if abs((d - median).days) > FAR_DAYS]
+    if len(dated) - len(far) < FAR_SHARE * len(dated):
+        return 0  # dates étalées : pas de période habituelle sur cette feuille
+    today = datetime.now()
+    for pos, row, d in far:
+        if d > today or d.year < 1900:
+            continue  # date future ou trop ancienne : déjà signalée par le contrôle des dates
+        add("date_eloignee", name, i, row, pos, value=d.strftime("%d/%m/%Y"),
+            reason=f"loin des autres dates de la colonne sur cette feuille "
+            f"({round(100 * (len(dated) - len(far)) / len(dated))} % sont à moins de 3 mois du {median.strftime('%d/%m/%Y')})")
+    return 1
+
+
+def _conditions(sheets, target: str, cond: str) -> tuple | None:
+    """Meilleure condition sur `cond` pour que `target` soit vide : (« vide » | ensemble de valeurs, chiffres)."""
+    stats: dict[Any, list[int]] = defaultdict(lambda: [0, 0])  # valeur → [lignes, lignes où target est vide]
+    for d in sheets:
+        if target not in d["columns"] or cond not in d["columns"]:
+            continue
+        t, c = _by_pos(d, target), _by_pos(d, cond)
+        skip = set(d["columns"][target]["formulas"])  # formules : vide = résultat non enregistré, ignoré
+        for pos, _row in _real(d):
+            if pos in skip:
+                continue
+            kind_value = c.get(pos)
+            value = None if kind_value is None else norm(kind_value[1]) if kind_value[0] == "text" else "\x00autre"
+            s = stats[value]
+            s[0] += 1
+            s[1] += pos not in t
+    if not stats:
+        return None
+    texts = [v for v in stats if v is not None and v != "\x00autre"]
+    options: list[tuple[Any, set]] = [("vide", {None})]
+    if 2 <= len(texts) <= COND_MAX_VALUES and not stats.get("\x00autre"):
+        # Valeurs où la colonne est vide le plus souvent ; la règle (90 %) s'applique ensuite au groupe entier.
+        values = {v for v in texts if stats[v][1] > 0.5 * stats[v][0]}
+        if values:
+            options.append((frozenset(values), set(values)))
+    best = None
+    for label, members in options:
+        hold = sum(stats[v][0] for v in members if v in stats)
+        hold_empty = sum(stats[v][1] for v in members if v in stats)
+        rest = sum(s[0] for v, s in stats.items() if v not in members)
+        rest_filled = sum(s[0] - s[1] for v, s in stats.items() if v not in members)
+        if hold < MIN_COND or hold_empty < COND_SHARE * hold or rest < MIN_COND or rest_filled < COND_SHARE * rest:
+            continue
+        if best is None or hold_empty > best[2]:
+            best = (label, hold, hold_empty, rest, rest_filled)
+    return best
+
+
+def _conditional(own, others, add, expected: dict[str, list[int]]) -> int:
+    """14. Vides conditionnels appris sur le classeur : « vide attendu » ou « à vérifier »."""
+    sheets = [own, *others]
+    rows = sum(len(_real(d)) for d in sheets)
+    if rows * len(own["columns"]) ** 2 > COND_MAX_WORK:
+        return 0  # très grand tableau : apprentissage non fait (temps de calcul borné)
+    rules: dict[str, tuple[str, tuple]] = {}
+    for target, col in own["columns"].items():
+        best = None
+        for cond in own["columns"]:
+            if cond == target:
+                continue
+            found = _conditions(sheets, target, cond)
+            if found and (best is None or found[2] > best[1][2]):
+                best = (cond, found)
+        if best:
+            rules[target] = best
+    for target, (cond, (label, hold, hold_empty, rest, rest_filled)) in rules.items():
+        tc, cc = own["columns"][target], own["columns"][cond]
+        t, c = _by_pos(own, target), _by_pos(own, cond)
+        mirror = label == "vide" and rules.get(cond, ("", ("",)))[0] == target and rules[cond][1][0] == "vide"
+        if label == "vide":
+            when = f"« {cc['name']} » est vide"
+            other = f"« {cc['name']} » est remplie"
+        else:
+            shown = ", ".join(f"« {v} »" for v in sorted(label)[:4])
+            when = f"« {cc['name']} » vaut {shown}"
+            other = f"« {cc['name']} » a une autre valeur"
+        skip = set(tc["formulas"])  # cellules de formule : jamais « vide attendu » ni « à vérifier » ici
+        for pos, row in _real(own):
+            if pos in skip:
+                continue
+            kv = c.get(pos)
+            value = None if kv is None else norm(kv[1]) if kv[0] == "text" else "\x00autre"
+            holds = value is None if label == "vide" else value in label
+            empty = pos not in t
+            if holds and empty:
+                expected[tc["name"]].append(pos)
+            elif holds and not empty and not mirror:
+                add("rempli_inattendu", tc["name"], tc["index"], row, pos, value=_show(t[pos][1]),
+                    reason=f"remplie alors qu'elle est d'habitude vide quand {when} "
+                    f"({round(100 * hold_empty / hold)} % de {hold} lignes)")
+            elif not holds and empty:
+                add("vide_inattendu", tc["name"], tc["index"], row, pos,
+                    reason=f"vide alors qu'elle est d'habitude remplie quand {other} "
+                    f"({round(100 * rest_filled / rest)} % de {rest} lignes)")
+    return len(rules)
+
+
+def _isolated(own, add, expected: dict[str, list[int]]) -> None:
+    """15. Ligne avec une seule cellule remplie (comme un « S » égaré) : ses autres cases ne sont pas manquantes."""
+    if own.get("named", 0) < MIN_ISOLATED_COLUMNS:
+        return
+    columns = own.get("all_columns") or []
+    for pos, row, filled, first in own.get("positions") or []:
+        if filled != 1 or first is None:
+            continue
+        name, i = columns[first]
+        add("ligne_isolee", name, i, row, pos,
+            reason="une seule cellule remplie sur la ligne : saisie égarée ou ligne incomplète")
+        for other, _ in columns:
+            if other != name:
+                expected[other].append(pos)
 
 
 def _kinds(pooled) -> Counter:
@@ -186,11 +454,12 @@ def _types(name, i, cells, pooled, dominant, add) -> None:
                 + ("de nombres)" if dominant == "number" else "de dates)"))
 
 
-def _formats(name, i, cells, pooled, add) -> None:
-    """7. Format dominant (adresse IPv4, CVE, code) : les valeurs d'une autre forme sont signalées."""
+def _formats(name, i, cells, pooled, add) -> bool:
+    """7. Format dominant (adresse IPv4, CVE, code) : les valeurs d'une autre forme sont signalées.
+    Vrai si un format dominant a été trouvé (la colonne est contrôlée)."""
     texts = [str(value) for _, _, kind, value, _ in pooled if kind == "text" and value not in EXCEL_ERRORS]
     if len(texts) < MIN_FORMAT:
-        return
+        return False
     ipv4 = sum(1 for t in texts if _IPV4.match(t))
     if ipv4 > FORMAT_SHARE * len(texts):
         for pos, row, kind, value, _ in cells:
@@ -200,13 +469,13 @@ def _formats(name, i, cells, pooled, add) -> None:
                 add("format_minoritaire", name, i, row, pos, value=value, reason="pas une adresse IPv4, comme le reste de la colonne")
             elif any(int(p) > 255 for p in str(value).split(".")):
                 add("format_minoritaire", name, i, row, pos, value=value, reason="adresse IPv4 impossible (nombre supérieur à 255)")
-        return
+        return True
     cve = sum(1 for t in texts if _CVE.match(t))
     if cve > FORMAT_SHARE * len(texts):
         for pos, row, kind, value, _ in cells:
             if kind == "text" and not _CVE.match(str(value)):
                 add("format_minoritaire", name, i, row, pos, value=value, reason="pas au format CVE-AAAA-NNNN du reste de la colonne")
-        return
+        return True
     shapes = Counter(shape(t) for t in texts)
     dominant, count = shapes.most_common(1)[0]
     if count > FORMAT_SHARE * len(texts) and "9" in dominant:
@@ -214,6 +483,8 @@ def _formats(name, i, cells, pooled, add) -> None:
             if kind == "text" and shape(str(value)) != dominant:
                 add("format_minoritaire", name, i, row, pos, value=value,
                     reason=f"forme différente du reste de la colonne ({round(100 * count / len(texts))} % ont la même forme)")
+        return True
+    return False
 
 
 def _signs(name, i, cells, pooled, add) -> None:

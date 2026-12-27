@@ -161,13 +161,16 @@ def test_clean_formula_sheet_keeps_full_coherence(client):
     assert detail["structure"]["uncached_formulas"] == LAST - FIRST + 1
 
 
-def test_excel_error_is_certain_and_leaves_score_alone(client):
+def test_excel_error_is_certain_and_counts_in_validity(client):
     analysis = _upload(client, book(mismatch_row=None, typed_row=None, total=False, error_row=6))
     items = _anomalies(client, analysis["id"])
     (err,) = [a for a in items if a["category"] == "excel_error"]
     assert err["severity"] == "error" and err["row_index"] == 6 - FIRST and err["current_value"] == "#DIV/0!"
     assert "Erreur certaine" in err["explanation"]
-    assert client.get(f"/api/v1/analyses/{analysis['id']}").json()["score"]["coherence"] == 20.0
+    score = client.get(f"/api/v1/analyses/{analysis['id']}").json()["score"]
+    # Une erreur Excel est une cellule invalide : Validité, pas Cohérence.
+    assert score["coherence"] == 20.0 and score["validity"] < 20.0
+    assert "types et formats Excel" in score["notes"]["validity"]
 
 
 def test_csv_has_no_excel_checks(client, sample_csv):
@@ -330,3 +333,147 @@ def test_value_checks_in_a_workbook_analysis(client, monkeypatch):
     dup = [a for a in _anomalies(client, fev_id) if a["category"] == "duplicate_value" and a["row_index"] == 1]
     assert len(dup) == 1 and "original : « jan » ligne 3" in dup[0]["explanation"]
     assert all(a["severity"] == "to_verify" for a in items if a["category"] in audit.AUDIT_CATEGORIES - {"excel_error"})
+
+
+# ---------------------------------------------------------------------------- commit C : règles apprises
+
+
+def tickets() -> bytes:
+    """Deux feuilles fictives de 24 tickets (« Ouvert » : pas de date de clôture) et une ligne « S » égarée."""
+    wb = openpyxl.Workbook()
+    s1 = wb.active
+    s1.title = "S1"
+    s2 = wb.create_sheet("S2")
+    for ws, base in ((s1, 0), (s2, 100)):
+        for col, name in enumerate(["Ticket", "Statut", "Date ouverture", "Date clôture", "Date échéance", "Montant"], 1):
+            ws.cell(row=1, column=col, value=name)
+        for r in range(2, 26):
+            ws.cell(row=r, column=1, value=f"T-{base + r:04d}")
+            ws.cell(row=r, column=2, value="Ouvert" if r % 3 == 0 else "Clos")
+            ws.cell(row=r, column=3, value=datetime(2026, 3, r))
+            if r % 3:
+                ws.cell(row=r, column=4, value=datetime(2026, 4, r))
+            ws.cell(row=r, column=5, value=datetime(2027, 12, r))  # échéance future : normale
+            ws.cell(row=r, column=6, value=50.0 + r)
+    s1["D4"] = "01/02/2026"  # clôture avant l'ouverture (date saisie en texte)
+    s1["C5"] = datetime(2025, 3, 5)  # année mal saisie : loin des autres dates de la feuille
+    s1["D7"] = None  # ticket « Clos » sans date de clôture
+    s1["D9"] = datetime(2026, 4, 9)  # ticket « Ouvert » avec une date de clôture
+    s1["C12"] = datetime(2027, 6, 1)  # ouverture dans le futur
+    s1["A26"] = "S"  # ligne isolée
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_learned_rules_across_sheets():
+    data = tickets()
+    context = audit.workbook_context(data, [{"name": "S1"}, {"name": "S2"}], 1000, 60)
+    s1 = _scan(data, "S1")
+    result = audit.audit_sheet(s1, s1.guess, context)
+    found = {(f["kind"], f["excel_row"], f["column"]) for f in result["findings"]}
+    assert {
+        ("ordre_inhabituel", 4, "Date clôture"),
+        ("date_eloignee", 5, "Date ouverture"),
+        ("vide_inattendu", 7, "Date clôture"),
+        ("rempli_inattendu", 9, "Date clôture"),
+        ("ligne_isolee", 26, "Ticket"),
+    } <= found
+    assert [f["kind"] for f in result["findings"] if f["excel_row"] == 26] == ["ligne_isolee"]
+    # Ni l'échéance future, ni l'ouverture future (contrôle des dates), ni les originaux ne sont signalés ici.
+    assert not [f for f in result["findings"] if f["column"] == "Date échéance" or f["excel_row"] == 12]
+    (order,) = [f for f in result["findings"] if f["kind"] == "ordre_inhabituel"]
+    assert "l'ordre habituel n'est pas respecté" in order["reason"] and order["pair"] == ["Date ouverture", "Date clôture"]
+    # Vides attendus : les tickets « Ouvert » (sauf la ligne 9, remplie) et les cases vides de la ligne « S ».
+    ouvert = [r - 2 for r in range(2, 26) if r % 3 == 0 and r != 9]
+    assert result["expected_empty"]["Date clôture"] == sorted(ouvert + [26 - 2])
+    assert result["expected_empty"]["Montant"] == [26 - 2]
+    assert result["learned"]["order_pairs"] >= 1 and result["learned"]["conditional_rules"] == 1
+    # Une seule feuille : trop peu de lignes pour apprendre l'ordre ou le vide conditionnel.
+    alone = {f["kind"] for f in audit.audit_sheet(s1, s1.guess)["findings"]}
+    assert not alone & {"ordre_inhabituel", "vide_inattendu", "rempli_inattendu"}
+    assert {"date_eloignee", "ligne_isolee"} <= alone
+
+
+def test_learned_rules_in_a_workbook_analysis(client, monkeypatch):
+    import json
+
+    from app.services import workbook_service
+
+    monkeypatch.setattr(workbook_service, "_spawn", lambda target, args, name: target(*args))
+    res = client.post(
+        "/api/v1/workbooks",
+        files={"file": ("tickets.xlsx", io.BytesIO(tickets()), XLSX)},
+        data={"sheets": json.dumps([{"name": "S1"}, {"name": "S2"}])},
+    )
+    assert res.status_code == 202, res.text
+    view = client.get(f"/api/v1/workbooks/{res.json()['workbook_id']}").json()
+    s1_id = next(s["analysis_id"] for s in view["sheets"] if s["name"] == "S1")
+    items = _anomalies(client, s1_id)
+    missing = {(a["column_name"], a["row_index"]) for a in items if a["category"] == "missing" and a["row_index"] is not None}
+    # Seule la clôture manquante d'un ticket « Clos » reste une valeur manquante ; rien sur la ligne « S ».
+    assert ("Date clôture", 7 - 2) in missing
+    assert not {m for m in missing if m[1] in {r - 2 for r in range(3, 26, 3)} | {26 - 2}}
+    cats = {a["category"] for a in items}
+    assert {"date_order", "date_far", "conditional_empty", "isolated_row"} <= cats
+    assert all(a["severity"] == "to_verify" for a in items if a["category"] in audit.AUDIT_CATEGORIES - {"excel_error"})
+    # Date future : « à vérifier » dans une colonne ordinaire, rien dans la colonne d'échéance.
+    dates = [a for a in items if a["category"] == "invalid_date" and a["row_index"] is not None]
+    assert [(a["column_name"], a["row_index"], a["severity"]) for a in dates] == [("Date ouverture", 12 - 2, "to_verify")]
+    score = client.get(f"/api/v1/analyses/{s1_id}").json()["score"]
+    notes = score["notes"]
+    assert score["outliers"] < 10.0 and "loin des autres" in notes["outliers_detail"]  # plausibilité
+    assert score["coherence"] < 20.0 and "ordre habituel" in notes["coherence_detail"]
+    assert notes["level_coherence"] == "partial" and "verdict" not in notes
+    assert notes["timeliness_latest"] == "2026-04-25" and notes["timeliness_column"] == "Date clôture"
+    assert notes["level_timeliness"] == "partial"
+
+
+def test_small_summary_sheet_says_coherence_not_evaluated(client):
+    wb = openpyxl.Workbook()
+    recap = wb.active
+    recap.title = "recap"
+    recap["A1"], recap["B1"] = "Mois", "Impayés"
+    for i, month in enumerate(["jan", "fev", "MARS"], start=2):
+        supplier_sheet(wb.create_sheet(month), mismatch_row=None, typed_row=None, total=False)
+        recap.cell(row=i, column=1, value=month)
+        recap.cell(row=i, column=2, value=f"={month}!C{LAST}")
+    out = io.BytesIO()
+    wb.save(out)
+    res = client.post("/api/v1/analyses", files={"file": ("recap.xlsx", io.BytesIO(out.getvalue()), XLSX)},
+                      data={"sheet_name": "recap"})
+    assert res.status_code == 201, res.text
+    analysis = res.json()["analysis"]
+    assert analysis["structure"]["sheet_name"] == "recap"
+    assert analysis["score"]["notes"]["verdict"] == "coherence_not_evaluated"
+
+
+def test_csv_dimension_levels_without_excel_checks(client, sample_csv):
+    with sample_csv.open("rb") as handle:
+        res = client.post("/api/v1/analyses", files={"file": ("mini.csv", handle, "text/csv")})
+    notes = res.json()["analysis"]["score"]["notes"]
+    assert {notes[f"level_{d}"] for d in ("completeness", "uniqueness")} == {"measured"}
+    assert all(notes[f"level_{d}"] in {"measured", "partial", "not_measured"}
+               for d in ("validity", "coherence", "plausibility", "timeliness"))
+    assert "contrôles Excel" not in notes["level_uniqueness_why"]
+
+
+def test_conditional_rule_on_a_group_of_values_and_formula_cells():
+    from app.services import excel_values_service as ev
+
+    def sheet(rows):
+        """rows : (statut, clôture remplie ?, formule ?) ; résumé minimal d'une feuille fictive."""
+        cells_s = [(p, p + 2, "text", st, False) for p, (st, _, _) in enumerate(rows)]
+        cells_d = [(p, p + 2, "date", "2026-04-01", f) for p, (_, filled, f) in enumerate(rows) if filled]
+        return {
+            "sheet": "S", "positions": [(p, p + 2, 3, 0) for p in range(len(rows))],
+            "columns": {"statut": {"name": "Statut", "index": 1, "cells": cells_s, "formulas": []},
+                        "cloture": {"name": "Clôture", "index": 2, "cells": cells_d,
+                                    "formulas": [p for p, r in enumerate(rows) if r[2]]}},
+        }
+
+    # « Ouvert » : 7 vides sur 8 (87,5 %) ; « En cours » : 6 sur 6 ; groupe : 13 sur 14 (93 %) → règle apprise.
+    rows = [("Ouvert", p == 0, False) for p in range(8)] + [("En cours", False, False)] * 6
+    rows += [("Clos", True, False)] * 20 + [("Clos", False, True)] * 3  # 3 formules sans résultat : ignorées
+    label, hold, hold_empty, rest, rest_filled = ev._conditions([sheet(rows)], "cloture", "statut")
+    assert label == frozenset({"ouvert", "en cours"}) and (hold, hold_empty) == (14, 13) and (rest, rest_filled) == (20, 20)

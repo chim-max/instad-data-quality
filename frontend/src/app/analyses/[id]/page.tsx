@@ -90,6 +90,56 @@ function statusNote(status?: string): string | undefined {
   return status === "active" ? undefined : status;
 }
 
+/** Six dimensions de la qualité : ce que l’analyse a pu mesurer (notes « level_* » du score). */
+const DIMENSIONS: { key: string; label: string }[] = [
+  { key: "completeness", label: "Complétude" },
+  { key: "uniqueness", label: "Unicité" },
+  { key: "validity", label: "Validité" },
+  { key: "coherence", label: "Cohérence" },
+  { key: "plausibility", label: "Plausibilité" },
+  { key: "timeliness", label: "Actualité" },
+];
+
+const LEVELS: Record<string, { text: string; tone: "success" | "warning" | "neutral" }> = {
+  measured: { text: "Mesurée", tone: "success" },
+  partial: { text: "En partie", tone: "warning" },
+  not_measured: { text: "Non mesurée", tone: "neutral" },
+};
+
+function frenchDay(iso: string): string {
+  const [y, m, d] = iso.split("-");
+  return d && m && y ? `${d}/${m}/${y}` : iso;
+}
+
+function DimensionLevels({ notes }: { notes: Record<string, string> }) {
+  if (!notes.level_completeness) return null; // analyse antérieure : pas de niveaux enregistrés
+  return (
+    <div className="flex flex-col gap-2 rounded-tile border border-outline-variant bg-surface-low p-4">
+      <p className="text-label-sm uppercase text-on-surface-variant">Ce que l’analyse a pu mesurer</p>
+      <ul className="flex flex-col gap-2">
+        {DIMENSIONS.map(({ key, label }) => {
+          const level = LEVELS[notes[`level_${key}`] ?? "not_measured"] ?? LEVELS.not_measured;
+          const why =
+            key === "timeliness" && notes.timeliness_latest
+              ? `Date la plus récente du fichier : ${frenchDay(notes.timeliness_latest)}${
+                  notes.timeliness_column ? ` (« ${notes.timeliness_column} »)` : ""
+                } — indication seulement, sans points.`
+              : notes[`level_${key}_why`];
+          return (
+            <li key={key} className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3">
+              <span className="flex w-40 shrink-0 items-center gap-2">
+                <span className="text-label text-on-surface">{label}</span>
+                <Badge tone={level.tone}>{level.text}</Badge>
+              </span>
+              {why ? <span className="text-body-sm text-on-surface-variant">{why}</span> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 /**
  * Une instance par analyse : en passant d'un onglet de feuille à l'autre, aucun état (filtres,
  * panneaux, décisions en cours) d'une feuille ne passe dans une autre.
@@ -744,9 +794,15 @@ function AnalysisDetailView() {
                     Structure du fichier à vérifier
                   </Badge>
                 ) : (
-                  <Badge tone={scoreTone(score.total)}>
-                    {score.total >= 80 ? "Niveau satisfaisant" : score.total >= 60 ? "Niveau à surveiller" : "Niveau insuffisant"}
-                  </Badge>
+                  score.total >= 80 && score.notes?.verdict === "coherence_not_evaluated" ? (
+                    <Badge tone="neutral" icon="alert">
+                      Contrôles de cohérence non évalués
+                    </Badge>
+                  ) : (
+                    <Badge tone={scoreTone(score.total)}>
+                      {score.total >= 80 ? "Niveau satisfaisant" : score.total >= 60 ? "Niveau à surveiller" : "Niveau insuffisant"}
+                    </Badge>
+                  )
                 )
               ) : null
             }
@@ -782,7 +838,12 @@ function AnalysisDetailView() {
                   </div>
                   <div className="flex flex-col gap-4 md:col-span-7">
                     <DimensionBar label="Complétude" value={score.completeness} max={score.weights.completeness} />
-                    <DimensionBar label="Unicité (sans doublons)" value={score.uniqueness} max={score.weights.uniqueness} />
+                    <DimensionBar
+                      label="Unicité (sans doublons)"
+                      value={score.uniqueness}
+                      max={score.weights.uniqueness}
+                      hint={score.notes?.uniqueness_detail}
+                    />
                     <DimensionBar
                       label="Validité des formats"
                       value={score.validity}
@@ -797,13 +858,21 @@ function AnalysisDetailView() {
                       hint={score.notes?.coherence_detail}
                     />
                     <DimensionBar
-                      label="Valeurs atypiques"
+                      label="Plausibilité (valeurs atypiques)"
                       value={score.outliers}
                       max={score.weights.outliers}
                       note={statusNote(score.notes?.outliers_status)}
+                      hint={score.notes?.outliers_detail}
                     />
                   </div>
                 </div>
+                {score.notes?.verdict === "coherence_not_evaluated" ? (
+                  <InfoBlock>
+                    Aucune règle de cohérence n’a pu être contrôlée sur cette feuille (pas de règle métier, ou petite
+                    feuille récapitulative) : les 20 points de la Cohérence ne disent rien de sa qualité.
+                  </InfoBlock>
+                ) : null}
+                <DimensionLevels notes={score.notes ?? {}} />
                 {analysis.structure?.uncached_formulas ? (
                   <div
                     role="note"
@@ -823,8 +892,8 @@ function AnalysisDetailView() {
                   <p className="text-body-sm text-on-surface-variant">Cohérence : {score.notes.coherence_detail}</p>
                 ) : null}
                 <InfoBlock>
-                  Phase 2 active : validité (si dictionnaire), cohérence, atypiques (IQR / Isolation
-                  Forest). Les atypiques restent en « à vérifier ».
+                  Phase 2 active : validité (si dictionnaire), cohérence, plausibilité (valeurs atypiques IQR /
+                  Isolation Forest). Les valeurs atypiques restent en « à vérifier ».
                 </InfoBlock>
               </>
             ) : (
@@ -858,8 +927,14 @@ function AnalysisDetailView() {
               <div className="flex items-center justify-between gap-3 rounded-tile border border-outline-variant bg-surface-low p-4">
                 <div>
                   <p className="text-body text-on-surface">Lignes en doublon</p>
-                  <p className="text-body-sm text-on-surface-variant">
-                    {analysis.profile?.duplicate_row_pct ?? 0} % du fichier
+                  <p
+                    className="text-body-sm tabular-nums text-on-surface-variant"
+                    title={score?.notes?.uniqueness_detail}
+                  >
+                    Taux de doublons :{" "}
+                    {(score?.notes?.duplicate_rate ?? String(analysis.profile?.duplicate_row_pct ?? 0)).replace(".", ",")} %
+                    du fichier
+                    {score?.notes?.uniqueness_detail ? " (avec les lignes répétées des contrôles Excel)" : ""}
                   </p>
                 </div>
                 <span className={`text-label tabular-nums ${duplicates.rows > 0 ? "text-danger" : "text-success"}`}>
@@ -956,6 +1031,10 @@ function AnalysisDetailView() {
                   <option value="duplicate_value">Valeur en double</option>
                   <option value="row_repeated">Ligne répétée</option>
                   <option value="spelling_variant">Variante d’écriture</option>
+                  <option value="date_order">Ordre des dates</option>
+                  <option value="date_far">Date loin des autres</option>
+                  <option value="conditional_empty">Vide conditionnel</option>
+                  <option value="isolated_row">Ligne isolée</option>
                 </select>
               </div>
             </div>
