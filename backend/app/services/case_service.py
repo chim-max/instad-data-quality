@@ -101,6 +101,12 @@ CATEGORY_LABELS = {
     "total_check": "Ligne TOTAL",
     "summary_check": "Récapitulatif",
     "excel_error": "Erreur Excel",
+    "type_mismatch": "Texte à la place d'un nombre ou d'une date",
+    "format_minority": "Format différent",
+    "sign_unexpected": "Signe inattendu",
+    "duplicate_value": "Valeur en double",
+    "row_repeated": "Ligne répétée",
+    "spelling_variant": "Variante d'écriture",
 }
 
 

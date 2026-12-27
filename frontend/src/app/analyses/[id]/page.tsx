@@ -947,6 +947,12 @@ function AnalysisDetailView() {
                   <option value="total_check">Ligne TOTAL</option>
                   <option value="summary_check">Récapitulatif</option>
                   <option value="excel_error">Erreur Excel</option>
+                  <option value="type_mismatch">Texte à la place d’un nombre ou d’une date</option>
+                  <option value="format_minority">Format différent</option>
+                  <option value="sign_unexpected">Signe inattendu</option>
+                  <option value="duplicate_value">Valeur en double</option>
+                  <option value="row_repeated">Ligne répétée</option>
+                  <option value="spelling_variant">Variante d’écriture</option>
                 </select>
               </div>
             </div>

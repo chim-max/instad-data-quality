@@ -280,8 +280,9 @@ def _run_job(settings: Settings, factory, workbook_id: str, indices: list[int], 
     slots.acquire()  # attend un créneau libre ; le classeur n'en occupe qu'un pour toutes ses feuilles
     db = factory()
     try:
+        context = _workbook_context(settings, db, workbook_id)
         for index in indices:
-            _run_sheet(settings, db, workbook_id, index)
+            _run_sheet(settings, db, workbook_id, index, context)
         if describe_skipped:
             _describe_skipped(settings, db, workbook_id)
         workbook = db.get(Workbook, workbook_id)
@@ -297,7 +298,22 @@ def _run_job(settings: Settings, factory, workbook_id: str, indices: list[int], 
         WorkbookService._release(workbook_id)
 
 
-def _run_sheet(settings: Settings, db: Session, workbook_id: str, index: int) -> None:
+def _workbook_context(settings: Settings, db: Session, workbook_id: str) -> dict | None:
+    """Résumé de toutes les feuilles choisies (lecture seule de l'original) : contrôles entre feuilles.
+    En cas d'échec, les feuilles sont contrôlées seules (rien n'est bloqué)."""
+    from app.services.excel_audit_service import workbook_context
+
+    workbook = db.get(Workbook, workbook_id)
+    db.refresh(workbook)
+    choices = [s for s in json.loads(workbook.sheets_json) if s.get("selected")]
+    try:
+        return workbook_context(Path(workbook.original_path), choices, settings.max_rows, settings.max_columns + 50)
+    except Exception as exc:  # noqa: BLE001 — type seulement
+        logger.warning("Résumé du classeur impossible (%s) : feuilles contrôlées seules", type(exc).__name__)
+        return None
+
+
+def _run_sheet(settings: Settings, db: Session, workbook_id: str, index: int, context: dict | None = None) -> None:
     workbook = _save_entry(db, workbook_id, index, status=RUNNING, reason=None)
     entry = next(s for s in json.loads(workbook.sheets_json) if s["index"] == index)
     service = AnalysisService(settings, db)
@@ -305,7 +321,7 @@ def _run_sheet(settings: Settings, db: Session, workbook_id: str, index: int) ->
     executor = ThreadPoolExecutor(max_workers=1)
     try:
         structure = service.structure.extract_sheet(
-            Path(workbook.original_path), entry["name"], entry.get("header_row"), working
+            Path(workbook.original_path), entry["name"], entry.get("header_row"), working, context
         )
         stored = StoredFile(
             analysis_id=str(uuid.uuid4()),

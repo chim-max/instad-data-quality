@@ -54,8 +54,17 @@ FORMULA_TYPED = "formula_typed"
 TOTAL_CHECK = "total_check"
 SUMMARY_CHECK = "summary_check"
 EXCEL_ERROR = "excel_error"
+TYPE_MISMATCH = "type_mismatch"
+FORMAT_MINORITY = "format_minority"
+SIGN_UNEXPECTED = "sign_unexpected"
+DUPLICATE_VALUE = "duplicate_value"
+ROW_REPEATED = "row_repeated"
+SPELLING_VARIANT = "spelling_variant"
 SUMMARY_CATEGORY = "excel_audit_summary"
-AUDIT_CATEGORIES = {FORMULA_MISMATCH, FORMULA_TYPED, TOTAL_CHECK, SUMMARY_CHECK, EXCEL_ERROR}
+AUDIT_CATEGORIES = {
+    FORMULA_MISMATCH, FORMULA_TYPED, TOTAL_CHECK, SUMMARY_CHECK, EXCEL_ERROR,
+    TYPE_MISMATCH, FORMAT_MINORITY, SIGN_UNEXPECTED, DUPLICATE_VALUE, ROW_REPEATED, SPELLING_VARIANT,
+}
 
 KIND_LABELS = {
     "formule_differente": "formule différente du reste de la colonne",
@@ -66,6 +75,13 @@ KIND_LABELS = {
     "recap_saisi": "nombre saisi à la main dans le récapitulatif",
     "recap_meme_feuille": "deux lignes du récapitulatif renvoient à la même feuille",
     "erreur_excel": "erreur Excel affichée",
+    "texte_type": "texte à la place d'un nombre ou d'une date",
+    "nombre_en_texte": "nombre saisi en texte",
+    "format_minoritaire": "format différent du reste de la colonne",
+    "signe_inattendu": "zéro ou valeur négative inattendus",
+    "valeur_en_double": "valeur en double dans une colonne presque unique",
+    "ligne_repetee": "ligne identique à une autre",
+    "variante_ecriture": "variante d'écriture",
 }
 KIND_CATEGORY = {
     "formule_differente": FORMULA_MISMATCH,
@@ -76,6 +92,13 @@ KIND_CATEGORY = {
     "recap_saisi": SUMMARY_CHECK,
     "recap_meme_feuille": SUMMARY_CHECK,
     "erreur_excel": EXCEL_ERROR,
+    "texte_type": TYPE_MISMATCH,
+    "nombre_en_texte": TYPE_MISMATCH,
+    "format_minoritaire": FORMAT_MINORITY,
+    "signe_inattendu": SIGN_UNEXPECTED,
+    "valeur_en_double": DUPLICATE_VALUE,
+    "ligne_repetee": ROW_REPEATED,
+    "variante_ecriture": SPELLING_VARIANT,
 }
 
 # ---------------------------------------------------------------------------- forme relative
@@ -180,8 +203,31 @@ def _real_rows(rows: list[_Row]) -> list[_Row]:
     return [r for r in rows if sum(1 for i, v in enumerate(r.values) if not _is_empty(v) or r.formulas[i]) >= 2]
 
 
-def audit_sheet(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
-    """Constats d'une feuille. Positions (`row`) = numéro de ligne dans la copie de travail (0 = 1re)."""
+def workbook_context(source, choices: list[dict[str, Any]], max_rows: int, max_cols: int) -> dict[str, dict]:
+    """Résumé des feuilles choisies d'un classeur (une lecture seule de l'original), pour les contrôles
+    entre feuilles (doublons, lignes répétées) et les décisions « colonne » prises sur tout le classeur."""
+    from app.services.excel_values_service import digest
+    from app.services.structure_service import build_table, iter_scans
+
+    headers = {c["name"]: c.get("header_row") for c in choices}
+    out: dict[str, dict] = {}
+    for scan in iter_scans(source, max_rows, max_cols, only=set(headers)):
+        guess = scan.guess
+        wanted = headers.get(scan.name)
+        if wanted is not None:
+            pos = next((k for k, r in enumerate(scan.rows) if r.number == wanted and not r.is_blank()), None)
+            guess = build_table(scan.rows, pos, "haute") if pos is not None else None
+        if guess is not None and guess.data and len(guess.columns) >= 2:
+            out[scan.name] = digest(scan, guess)
+    return out
+
+
+def audit_sheet(scan: SheetScan, guess: TableGuess, context: dict[str, dict] | None = None) -> dict[str, Any]:
+    """Constats d'une feuille. Positions (`row`) = numéro de ligne dans la copie de travail (0 = 1re).
+
+    `context` : résumé des autres feuilles du classeur (workbook_context), None pour un fichier seul."""
+    from app.services.excel_values_service import audit_values, digest
+
     rows = guess.source_rows
     findings: list[dict[str, Any]] = []
     uncached: dict[str, list[int]] = {}
@@ -191,7 +237,7 @@ def audit_sheet(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
     def add(kind: str, column: str | None, sheet_col: int, excel_row: int, pos: int | None, **info: Any) -> None:
         if len(findings) < MAX_FINDINGS:
             findings.append(
-                {"kind": kind, "column": column, "excel_column": _column_letter(sheet_col),
+                {"kind": kind, "column": column, "excel_column": _column_letter(sheet_col) if column is not None else None,
                  "excel_row": excel_row, "row": pos, **info}
             )
 
@@ -218,10 +264,15 @@ def audit_sheet(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
             if _audit_column(guess.columns[k], i, rows, summary, name, add):
                 formula_columns.append(guess.columns[k])
         _audit_total(scan, guess, add)
+    # 6 à 11. Types, formats, signes, doublons, lignes répétées, variantes (valeurs brutes de l'original).
+    others = [d for name_, d in (context or {}).items() if name_ != name]
+    order = list(context) if context and name in context else [name]
+    na_text = audit_values(digest(scan, guess), others, add, order)
     return {
-        "version": 1,
+        "version": 2,
         "findings": findings,
         "uncached": uncached,
+        "na_text": na_text,
         "uncached_count": uncached_count,
         "summary_sheet": bool(skipped is None and summary),
         "formula_columns": formula_columns,
@@ -332,6 +383,8 @@ def _audit(structure: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _explain(f: dict[str, Any]) -> str:
+    if f["kind"] == "ligne_repetee":
+        return f"Ligne Excel {f['excel_row']} : {f.get('reason')}. À vérifier."
     where = f"ligne Excel {f['excel_row']}, colonne {f['excel_column']}"
     col = f" (« {f['column']} »)" if f.get("column") else ""
     kind = f["kind"]
@@ -359,6 +412,8 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
     flagged: set[int] = set()
     outside = 0
     by_kind: Counter = Counter()
+    # Lignes déjà signalées comme doublons exacts (toutes colonnes) : pas de seconde carte « ligne répétée ».
+    exact = set(df.index[df.duplicated(keep=False)].tolist()) if len(df) else set()
     for f in audit.get("findings") or []:
         kind = f.get("kind")
         category = KIND_CATEGORY.get(kind)
@@ -367,6 +422,10 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
         pos = f.get("row")
         if pos is not None and not (0 <= int(pos) < len(df)):
             continue
+        if kind == "ligne_repetee" and not f.get("other_sheet") and all(
+            int(p) in exact for p in (f.get("repeated_rows") or [pos]) if p is not None
+        ):
+            continue  # groupe déjà signalé comme doublons exacts (toutes colonnes)
         column = f.get("column") if f.get("column") in {str(c) for c in df.columns} else None
         certain = kind == "erreur_excel"
         by_kind[kind] += 1
@@ -374,7 +433,8 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
             if pos is None:
                 outside += 1
             else:
-                flagged.add(int(pos))
+                # Doublons : seules les lignes répétées comptent, jamais l'original.
+                flagged.update(int(p) for p in (f.get("repeated_rows") or [pos]) if p is not None and 0 <= int(p) < len(df))
         value = f.get("value") if f.get("value") is not None else f.get("formula")
         results.append(
             DetectedAnomaly(
@@ -387,7 +447,7 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
                 proposed_action="correct" if certain else "verify",
                 method=f"excel_{kind}",
                 extra={k: f[k] for k in ("excel_row", "excel_column", "formula", "expected", "reason", "sheet",
-                                         "missing_rows", "kind") if f.get(k) is not None}
+                                         "missing_rows", "kind", "other_sheet", "group", "repeated_rows") if f.get(k) is not None}
                 | {"outside_table": pos is None},
             )
         )
@@ -415,7 +475,7 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
 
 def summary_text(by_kind: Counter | dict, uncached: int, skipped: str | None) -> str:
     parts = [f"{KIND_LABELS.get(k, k)} : {n}" for k, n in sorted(by_kind.items())]
-    text = "Contrôle des formules Excel : " + ("; ".join(parts) if parts else "aucun constat") + "."
+    text = "Contrôles Excel : " + ("; ".join(parts) if parts else "aucun constat") + "."
     if uncached:
         text += f" {uncached} formule(s) sans résultat enregistré (non comptées comme valeurs manquantes)."
     if skipped:
@@ -429,9 +489,12 @@ def uncached_exempt(structure: dict[str, Any] | None) -> dict[str, pd.Series]:
     if audit is None:
         return {}
     out: dict[str, pd.Series] = {}
-    for column, positions in (audit.get("uncached") or {}).items():
-        if positions:
-            out[str(column)] = pd.Series(True, index=pd.Index([int(p) for p in positions]))
+    # Formules sans résultat enregistré, et textes saisis que pandas lit comme vides (« N/A », « #N/A »…).
+    for key in ("uncached", "na_text"):
+        for column, positions in (audit.get(key) or {}).items():
+            if positions:
+                mask = pd.Series(True, index=pd.Index(sorted({int(p) for p in positions})))
+                out = merge_exempt(out, {str(column): mask})
     return out
 
 
@@ -473,4 +536,4 @@ def coherence_penalty(anomalies: list[DetectedAnomaly], row_count: int, weight: 
     kinds = {k: n for k, n in (extra.get("by_kind") or {}).items() if k != "erreur_excel"}
     detail = "; ".join(f"{KIND_LABELS.get(k, k)} : {n}" for k, n in sorted(kinds.items()))
     where = f"{rows} ligne(s) sur {row_count}" + (f" et {outside} constat(s) hors du tableau (ligne TOTAL)" if outside else "")
-    return penalty, f"−{penalty:.1f} point(s) : {where} avec une formule ou un total à vérifier ({detail})."
+    return penalty, f"−{penalty:.1f} point(s) : {where} avec un contrôle Excel à vérifier ({detail})."

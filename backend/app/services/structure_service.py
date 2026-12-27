@@ -513,11 +513,11 @@ def _sheet_check(name: str, guess: TableGuess) -> dict[str, Any]:
 # ---------------------------------------------------------------------------- contrôle des formules
 
 
-def audit_fields(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
+def audit_fields(scan: SheetScan, guess: TableGuess, context: dict | None = None) -> dict[str, Any]:
     """Champs « excel_audit » et « uncached_formulas » de la description de la lecture."""
     from app.services.excel_audit_service import audit_sheet
 
-    audit = audit_sheet(scan, guess)
+    audit = audit_sheet(scan, guess, context)
     return {"uncached_formulas": audit["uncached_count"], "formula_audit_skipped": audit["skipped"], "excel_audit": audit}
 
 
@@ -695,7 +695,7 @@ class StructureService:
         }
 
     def extract_sheet(
-        self, original_path: Path, sheet_name: str, header_row: int | None, out_path: Path
+        self, original_path: Path, sheet_name: str, header_row: int | None, out_path: Path, context: dict | None = None
     ) -> dict[str, Any]:
         """Classeur multi-feuilles : lit UNE feuille de l'original (lecture seule) et écrit sa copie
         de travail (tableau simple, en-tête en ligne 1). L'original n'est jamais modifié."""
@@ -735,5 +735,5 @@ class StructureService:
             "unnamed_columns": guess.unnamed_columns,
             "sparse_columns": guess.sparse_columns,
             "rewritten": True,
-            **audit_fields(scan, guess),
+            **audit_fields(scan, guess, context),
         }

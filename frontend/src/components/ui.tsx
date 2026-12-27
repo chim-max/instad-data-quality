@@ -337,7 +337,13 @@ export function categoryLabel(category: string): string {
     total_check: "Ligne TOTAL",
     summary_check: "Récapitulatif",
     excel_error: "Erreur Excel",
-    excel_audit_summary: "Synthèse formules Excel",
+    excel_audit_summary: "Synthèse contrôles Excel",
+    type_mismatch: "Texte à la place d’un nombre ou d’une date",
+    format_minority: "Format différent",
+    sign_unexpected: "Signe inattendu",
+    duplicate_value: "Valeur en double",
+    row_repeated: "Ligne répétée",
+    spelling_variant: "Variante d’écriture",
   };
   return map[category] ?? category;
 }

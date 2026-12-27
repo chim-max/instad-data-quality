@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+from datetime import datetime
 
 import openpyxl
 import pytest
@@ -225,3 +226,103 @@ def test_large_sheet_skips_formula_check(monkeypatch):
     result = audit.audit_sheet(scan, scan.guess)
     assert result["skipped"] and not result["findings"]
     assert result["uncached_count"] == (LAST - FIRST + 1) - 1  # toujours compté
+
+
+# ---------------------------------------------------------------------------- commit B : valeurs
+
+
+def two_months() -> bytes:
+    """Deux feuilles fictives de 12 factures ; erreurs plantées en « jan », reprises en « fev »."""
+    wb = openpyxl.Workbook()
+    jan = wb.active
+    jan.title = "jan"
+    fev = wb.create_sheet("fev")
+    for ws, base, month in ((jan, 0, 1), (fev, 100, 2)):
+        for col, name in enumerate(["Fournisseur", "Facture", "Montant", "Adresse IP", "Date"], start=1):
+            ws.cell(row=1, column=col, value=name)
+        for r in range(2, 14):
+            ws.cell(row=r, column=1, value="SANTE PLUS" if r % 2 else "LABO ALPHA")
+            ws.cell(row=r, column=2, value=f"FAC-{base + r:04d}")
+            ws.cell(row=r, column=3, value=100.25 + r)
+            ws.cell(row=r, column=4, value=f"10.0.{month}.{r}")
+            ws.cell(row=r, column=5, value=datetime(2026, month, r))
+    jan["C5"] = "N/A"  # texte à la place d'un nombre (pas une case vide)
+    jan["C6"] = "1 245,50"  # nombre saisi en texte
+    jan["C7"] = -50.0  # signe inattendu
+    jan["D8"] = "10.0.300.1"  # adresse IPv4 impossible
+    jan["A9"] = "Sante Plus"  # variante d'écriture de « SANTE PLUS »
+    fev["B3"] = "fac-0003"  # même facture que jan B3, autre casse
+    for col in range(1, 6):  # fev ligne 4 = copie de jan ligne 10
+        fev.cell(row=4, column=col, value=jan.cell(row=10, column=col).value)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_value_checks_across_sheets():
+    data = two_months()
+    context = audit.workbook_context(data, [{"name": "jan"}, {"name": "fev"}], 1000, 60)
+    jan = _scan(data, "jan")
+    result = audit.audit_sheet(jan, jan.guess, context)
+    found = {(f["kind"], f["excel_row"]) for f in result["findings"]}
+    assert {
+        ("texte_type", 5), ("nombre_en_texte", 6), ("signe_inattendu", 7), ("format_minoritaire", 8),
+        ("variante_ecriture", 9),
+    } <= found
+    # « jan » ne contient que les originaux des doublons : aucune carte de doublon ici.
+    assert not {k for k, _ in found} & {"valeur_en_double", "ligne_repetee"}
+    assert result["na_text"] == {"Montant": [5 - 2]}
+    # fev : UNE carte par groupe, sur la ligne répétée, l'original (jan) nommé dans le groupe.
+    fev = _scan(data, "fev")
+    fev_result = audit.audit_sheet(fev, fev.guess, context)
+    fev_found = {(f["kind"], f["excel_row"]) for f in fev_result["findings"]}
+    assert {("format_minoritaire", 3), ("valeur_en_double", 3), ("valeur_en_double", 4), ("ligne_repetee", 4)} <= fev_found
+    (row_group,) = [f for f in fev_result["findings"] if f["kind"] == "ligne_repetee"]
+    assert row_group["group"] == [
+        {"sheet": "jan", "excel_row": 10, "original": True},
+        {"sheet": "fev", "excel_row": 4, "original": False},
+    ]
+    assert row_group["repeated_rows"] == [4 - 2]
+    # Sans les autres feuilles : pas de doublon entre feuilles.
+    alone = {(f["kind"], f["excel_row"]) for f in audit.audit_sheet(fev, fev.guess)["findings"]}
+    assert ("valeur_en_double", 3) not in alone and ("ligne_repetee", 4) not in alone
+
+
+def test_duplicate_group_within_a_sheet_is_one_case():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    supplier_sheet(ws, mismatch_row=None, typed_row=None, total=False)
+    ws["B12"] = "fac-0005 "  # même facture que la ligne 5 (casse et espace différents) ; 9 valeurs distinctes sur 10
+    out = io.BytesIO()
+    wb.save(out)
+    scan = _scan(out.getvalue(), "Sheet")
+    groups = [f for f in audit.audit_sheet(scan, scan.guess)["findings"] if f["kind"] == "valeur_en_double"]
+    assert len(groups) == 1  # une seule carte pour le groupe, pas une par ligne
+    assert [(m["excel_row"], m["original"]) for m in groups[0]["group"]] == [(5, True), (12, False)]
+    assert groups[0]["excel_row"] == 12 and groups[0]["repeated_rows"] == [12 - FIRST]
+
+
+def test_value_checks_in_a_workbook_analysis(client, monkeypatch):
+    import json
+
+    from app.services import workbook_service
+
+    monkeypatch.setattr(workbook_service, "_spawn", lambda target, args, name: target(*args))
+    res = client.post(
+        "/api/v1/workbooks",
+        files={"file": ("factures.xlsx", io.BytesIO(two_months()), XLSX)},
+        data={"sheets": json.dumps([{"name": "jan"}, {"name": "fev"}])},
+    )
+    assert res.status_code == 202, res.text
+    view = client.get(f"/api/v1/workbooks/{res.json()['workbook_id']}").json()
+    jan_id = next(s["analysis_id"] for s in view["sheets"] if s["name"] == "jan")
+    items = _anomalies(client, jan_id)
+    # « N/A » saisi : signalé comme texte, jamais compté comme valeur manquante.
+    assert not [a for a in items if a["category"] == "missing" and a["column_name"] == "Montant"]
+    (text,) = [a for a in items if a["category"] == "type_mismatch" and a["row_index"] == 3]
+    assert text["severity"] == "to_verify" and text["current_value"] == "N/A"
+    assert not [a for a in items if a["category"] in {"duplicate_value", "row_repeated"}]  # originaux seulement
+    fev_id = next(s["analysis_id"] for s in view["sheets"] if s["name"] == "fev")
+    dup = [a for a in _anomalies(client, fev_id) if a["category"] == "duplicate_value" and a["row_index"] == 1]
+    assert len(dup) == 1 and "original : « jan » ligne 3" in dup[0]["explanation"]
+    assert all(a["severity"] == "to_verify" for a in items if a["category"] in audit.AUDIT_CATEGORIES - {"excel_error"})
