@@ -37,16 +37,24 @@ type Phase = "idle" | "inspect" | "upload" | "analyse" | "workbook" | "redirect"
 const MAX_SHEETS = 20;
 const FINISHED = new Set(["analysée", "non analysée", "échec"]);
 
-/** Texte d'une cellule de l'aperçu brut. */
-function cellText(value: string | number | boolean | null | undefined): string {
-  return value == null ? "" : String(value);
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?$/;
+
+/** Texte d'une cellule de l'aperçu brut ; Excel : dates ISO affichées jj/mm/aaaa (heure si non nulle). */
+function cellText(value: string | number | boolean | null | undefined, excelDates = false): string {
+  if (value == null) return "";
+  const text = String(value);
+  const m = excelDates ? ISO_DATE.exec(text) : null;
+  if (!m) return text;
+  const [, y, mo, d, h, mi] = m;
+  const time = h && (h !== "00" || mi !== "00") ? ` ${h}:${mi}` : "";
+  return `${d}/${mo}/${y}${time}`;
 }
 
 /** Noms de colonnes d'une ligne de l'aperçu (cellules non vides). */
 function headerNames(sheet: SheetInspection, row: number): string[] | null {
   const line = sheet.preview.find((r) => r.row === row);
   if (!line) return null;
-  return line.cells.map(cellText).filter((v) => v.trim() !== "");
+  return line.cells.map((v) => cellText(v)).filter((v) => v.trim() !== "");
 }
 
 /** Clé d'une feuille dans les états (CSV : pas de nom). */
@@ -61,6 +69,11 @@ function readingOf(sheet: SheetInspection, input: string | undefined) {
   const changed = valid && value !== (sheet.header_row ?? 1);
   const names = valid ? headerNames(sheet, value) : null;
   return { value, valid, changed, names, empty: names != null && names.length === 0 };
+}
+
+/** Lecture douteuse signalée par le serveur (même contrôle que la section C) ; champ absent = pas de doute. */
+function isDoubtful(sheet: SheetInspection): boolean {
+  return sheet.structure_check?.doubtful === true;
 }
 
 type StepState = "done" | "current" | "todo";
@@ -116,6 +129,9 @@ export default function NouvelleAnalysePage() {
   const [workbook, setWorkbook] = useState<Workbook | null>(null);
   const [selectedNames, setSelectedNames] = useState<string[]>([]);
   const [retrying, setRetrying] = useState<number | null>(null);
+  // Classeur : vue d'une ligne par défaut ; liste complète et aperçu sur demande.
+  const [customize, setCustomize] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const poll = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollFailures = useRef(0);
 
@@ -157,11 +173,21 @@ export default function NouvelleAnalysePage() {
     return !r.valid || r.empty;
   });
   const tooMany = selected.length > MAX_SHEETS;
+  // Feuilles à signaler dans la vue d'une ligne : non analysables ou lecture douteuse.
+  const toCheck = multi ? inspection.sheets.filter((s) => s.analysable === false || isDoubtful(s)) : [];
+  const showDetails = !multi || customize || previewOpen;
   const canLaunch = selected.length > 0 && invalidSelected.length === 0 && !tooMany && (multi || sheetAnalysable);
 
   function chooseSheet(name: string | null, from: FileInspection | null = inspection) {
     const next = from?.sheets.find((s) => s.name === name) ?? from?.sheets[0] ?? null;
     setSheetName(next?.name ?? null);
+  }
+
+  function cancelReading() {
+    setInspection(null);
+    setFile(null);
+    setCustomize(false);
+    setPreviewOpen(false);
   }
 
   function setHeaderInput(value: string) {
@@ -191,6 +217,8 @@ export default function NouvelleAnalysePage() {
         if (result.sheets.length === 0) throw new Error("Aucune feuille lisible dans ce fichier.");
         setInspection(result);
         setHeaders({});
+        setCustomize(false);
+        setPreviewOpen(false);
         // Toutes les feuilles analysables sont cochées ; les feuilles vides ou sans tableau ne le sont pas.
         setChecked(Object.fromEntries(result.sheets.map((s) => [keyOf(s), s.analysable !== false])));
         chooseSheet(result.sheets.find((s) => s.recommended)?.name ?? result.sheets[0].name, result);
@@ -351,7 +379,7 @@ export default function NouvelleAnalysePage() {
   return (
     <AppShell
       title="Nouvelle analyse"
-      subtitle="Déposez un fichier brut : l’analyse démarre automatiquement (doublons, valeurs manquantes, balises HTML, dates, cohérence, atypiques) puis vous arrivez sur les résultats. Tout se fait en local, sur une copie de travail."
+      subtitle="Déposez un fichier : l’analyse démarre automatiquement, en local, sur une copie de travail."
     >
       <nav aria-label="Étapes de l’analyse" className={`${cardClass} p-4`}>
         <ol className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -392,19 +420,21 @@ export default function NouvelleAnalysePage() {
             ))}
             <option value="aucun">Aucun profil</option>
           </select>
-          <span className="text-body-sm text-on-surface-variant">À choisir avant de déposer le fichier.</span>
+          <span className="text-body-sm text-on-surface-variant">À choisir avant le dépôt.</span>
         </div>
-        <label className="flex items-center gap-2 text-body-sm text-on-surface">
-          <input
-            type="checkbox"
-            className="accent-[#0b2e6b]"
-            checked={checkCsvReading}
-            disabled={busy}
-            onChange={(e) => setCheckCsvReading(e.target.checked)}
-          />
-          CSV : vérifier la ligne d’en-tête avant l’analyse (par défaut : ligne 1). Les classeurs Excel sont
-          toujours vérifiés.
-        </label>
+        {/* Sans objet pour un classeur Excel (toujours lu avant l'analyse). */}
+        {inspection?.format === "xlsx" ? null : (
+          <label className="flex items-center gap-2 text-body-sm text-on-surface">
+            <input
+              type="checkbox"
+              className="accent-[#0b2e6b]"
+              checked={checkCsvReading}
+              disabled={busy}
+              onChange={(e) => setCheckCsvReading(e.target.checked)}
+            />
+            CSV : vérifier la ligne d’en-tête avant l’analyse (sinon ligne 1).
+          </label>
+        )}
 
         <label
           className={`flex flex-col items-center justify-between gap-4 rounded-card border-2 border-dashed p-6 transition-colors duration-150 sm:flex-row ${
@@ -428,8 +458,7 @@ export default function NouvelleAnalysePage() {
             <div className="flex flex-col gap-0.5">
               <span className="text-title text-on-surface">Glissez-déposez votre fichier ici ou parcourez</span>
               <span className="text-body-sm text-on-surface-variant">
-                Formats acceptés : CSV (.csv), Excel (.xlsx), SPSS (.sav) · Taille maximale : 50 Mo · L’analyse
-                démarre dès le dépôt (Excel : après confirmation de la feuille et de la ligne d’en-tête).
+                CSV, Excel (.xlsx) ou SPSS (.sav) · 50 Mo maximum.
               </span>
             </div>
           </div>
@@ -447,10 +476,8 @@ export default function NouvelleAnalysePage() {
         </label>
 
         <InfoBlock>
-          Le fichier original est conservé séparément et ne sera jamais modifié. La colonne identifiant
-          (id, identifiant, id_menage…) est détectée automatiquement. Les fichiers SPSS gardent leur
-          dictionnaire (libellés des variables et des codes). Un profil de règles métier (ex. journaux
-          de sécurité) s’active automatiquement quand le fichier contient ses colonnes.
+          L’original n’est jamais modifié. Colonne identifiant et profil de règles sont détectés
+          automatiquement ; les fichiers SPSS gardent leur dictionnaire.
         </InfoBlock>
       </section>
 
@@ -466,68 +493,151 @@ export default function NouvelleAnalysePage() {
             Lecture du fichier
           </h2>
           {multi ? (
-            <fieldset className="flex flex-col gap-2">
-              <legend className="text-label text-on-surface">
-                Feuilles à analyser{" "}
-                <span className="font-normal text-on-surface-variant">
-                  ({selected.length} cochée{selected.length > 1 ? "s" : ""} sur {inspection.sheets.length} — chaque feuille
-                  est analysée séparément, avec son propre score)
-                </span>
-              </legend>
-              <ul className="flex flex-col divide-y divide-outline-variant rounded-tile border border-outline-variant">
-                {inspection.sheets.map((s) => {
-                  const k = keyOf(s);
-                  const ok = s.analysable !== false;
-                  const focused = keyOf(sheet) === k;
-                  const r = readingOf(s, headers[k]);
-                  const bad = ok && checked[k] && (!r.valid || r.empty);
-                  return (
-                    <li
-                      key={k}
-                      className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 ${focused ? "bg-primary-container" : ""}`}
-                    >
-                      <label className={`flex min-w-0 flex-1 items-center gap-2 text-body-sm ${ok ? "text-on-surface" : "text-on-surface-variant"}`}>
-                        <input
-                          type="checkbox"
-                          className="accent-[#0b2e6b]"
-                          checked={ok && Boolean(checked[k])}
-                          disabled={!ok}
-                          onChange={(e) => setChecked((prev) => ({ ...prev, [k]: e.target.checked }))}
-                        />
-                        <span className="font-medium">{s.name}</span>
-                        {ok ? (
-                          <span className="text-on-surface-variant">
-                            — {s.data_rows ?? 0} ligne(s) × {s.columns.length} colonne(s), en-têtes ligne{" "}
-                            {r.valid ? r.value : "?"}
-                            {r.changed ? " (choisie)" : ""}
-                            {s.recommended ? " · recommandée" : ""}
-                          </span>
-                        ) : (
-                          <span>— non analysée : {s.reason ?? "aucun tableau détecté"}</span>
-                        )}
-                      </label>
-                      {bad ? <span className="text-body-sm text-danger">Ligne d’en-tête à corriger</span> : null}
-                      <button
-                        type="button"
-                        className="text-body-sm text-primary underline underline-offset-2 disabled:no-underline disabled:opacity-60"
-                        disabled={focused}
-                        aria-pressed={focused}
-                        onClick={() => chooseSheet(s.name)}
-                      >
-                        {focused ? "Aperçu affiché" : "Voir l’aperçu"}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p role="status" className="text-body text-on-surface">
+                  <strong>{inspection.sheets.length} feuilles détectées</strong>
+                  {selected.length === inspection.sheets.length
+                    ? ", toutes seront analysées."
+                    : `, ${selected.length} ${selected.length > 1 ? "seront analysées" : "sera analysée"}.`}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={btnPrimary} disabled={!canLaunch} onClick={() => void confirmReading()}>
+                    Analyser
+                  </button>
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    aria-expanded={customize}
+                    onClick={() => setCustomize((v) => !v)}
+                  >
+                    {customize ? "Masquer le détail" : "Personnaliser"}
+                  </button>
+                  <button type="button" className={btnSecondary} onClick={cancelReading}>
+                    Annuler
+                  </button>
+                </div>
+              </div>
               {tooMany ? (
                 <p className="text-body-sm text-danger">{MAX_SHEETS} feuilles au maximum par classeur : décochez-en.</p>
               ) : selected.length === 0 ? (
                 <p className="text-body-sm text-danger">Cochez au moins une feuille.</p>
+              ) : invalidSelected.length > 0 ? (
+                <p className="text-body-sm text-danger">
+                  Ligne d’en-tête à corriger : {invalidSelected.map((s) => s.name).join(", ")}.
+                </p>
               ) : null}
-            </fieldset>
+
+              {!customize && toCheck.length > 0 ? (
+                <div className="flex flex-col gap-2 rounded-tile border border-warning/40 bg-warning-container px-3 py-2 text-body-sm text-on-warning-container">
+                  <p className="font-medium">
+                    {toCheck.length} feuille{toCheck.length > 1 ? "s" : ""} à vérifier :{" "}
+                    {toCheck.map((s) => s.name).join(", ")}
+                  </p>
+                  <ul className="flex flex-col gap-1">
+                    {toCheck.map((s) => {
+                      const k = keyOf(s);
+                      const ok = s.analysable !== false;
+                      return (
+                        <li key={k} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {ok ? (
+                            <label className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                className="accent-[#0b2e6b]"
+                                checked={Boolean(checked[k])}
+                                onChange={(e) => setChecked((prev) => ({ ...prev, [k]: e.target.checked }))}
+                              />
+                              <span className="font-medium">{s.name}</span>
+                            </label>
+                          ) : (
+                            <span className="font-medium">{s.name}</span>
+                          )}
+                          <span>
+                            {ok
+                              ? `${s.structure_check?.reasons[0] ?? "structure à vérifier"} ${checked[k] ? "Sera analysée." : "Ne sera pas analysée."}`
+                              : `Non analysée : ${s.reason ?? "aucun tableau détecté"}.`}
+                          </span>
+                          {ok ? (
+                            <button
+                              type="button"
+                              className="text-primary underline underline-offset-2"
+                              onClick={() => {
+                                chooseSheet(s.name);
+                                setPreviewOpen(true);
+                              }}
+                            >
+                              Vérifier l’en-tête
+                            </button>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+
+              {customize ? (
+                <ul aria-label="Feuilles à analyser" className="flex flex-col divide-y divide-outline-variant rounded-tile border border-outline-variant">
+                  {inspection.sheets.map((s) => {
+                    const k = keyOf(s);
+                    const ok = s.analysable !== false;
+                    const doubtful = ok && isDoubtful(s);
+                    const focused = keyOf(sheet) === k;
+                    const r = readingOf(s, headers[k]);
+                    return (
+                      <li key={k} className={`flex items-center gap-3 px-3 py-1.5 text-body-sm ${focused ? "bg-primary-container" : ""}`}>
+                        <label className={`flex min-w-0 flex-1 items-center gap-2 ${ok ? "text-on-surface" : "text-on-surface-variant"}`}>
+                          <input
+                            type="checkbox"
+                            className="accent-[#0b2e6b]"
+                            checked={ok && Boolean(checked[k])}
+                            disabled={!ok}
+                            onChange={(e) => setChecked((prev) => ({ ...prev, [k]: e.target.checked }))}
+                          />
+                          <Icon
+                            name={!ok ? "x" : doubtful ? "alert" : "checkCircle"}
+                            className={`h-4 w-4 shrink-0 ${!ok ? "text-on-surface-variant" : doubtful ? "text-warning" : "text-success"}`}
+                          />
+                          <span className="sr-only">{!ok ? "non analysable" : doubtful ? "à vérifier" : "lecture correcte"}</span>
+                          <span className="truncate font-medium">{s.name}</span>
+                          <span className="shrink-0 tabular-nums text-on-surface-variant">
+                            {ok ? `${s.data_rows ?? 0} ligne(s)` : s.reason ?? "aucun tableau"}
+                            {ok && r.changed ? ` · en-têtes ligne ${r.value}` : ""}
+                            {s.recommended && selected.length <= 1 ? " · recommandée" : ""}
+                          </span>
+                        </label>
+                        {ok ? (
+                          <button
+                            type="button"
+                            className="shrink-0 text-primary underline underline-offset-2 disabled:no-underline disabled:opacity-60"
+                            disabled={focused}
+                            aria-pressed={focused}
+                            onClick={() => chooseSheet(s.name)}
+                          >
+                            {focused ? "Aperçu affiché" : "Aperçu"}
+                          </button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </>
           ) : null}
 
+          {showDetails ? (
+          <>
+          {multi ? (
+            <h3 className="text-title text-on-surface">Feuille « {sheet.name} »</h3>
+          ) : null}
+          {multi && isDoubtful(sheet) ? (
+            <ul role="note" className="list-inside list-disc rounded-tile border border-warning/40 bg-warning-container px-3 py-2 text-body-sm text-on-warning-container">
+              {(sheet.structure_check?.reasons ?? []).map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          ) : null}
           {!sheetAnalysable ? (
             <p role="note" className="rounded-tile border border-outline-variant bg-surface-low px-3 py-2 text-body-sm text-on-surface-variant">
               Feuille « {sheet.name} » non analysée : {sheet.reason ?? "aucun tableau détecté"}.
@@ -541,7 +651,7 @@ export default function NouvelleAnalysePage() {
               <span className="text-danger">La ligne {headerValue} est vide : choisissez la ligne des noms de colonnes.</span>
             ) : (
               <>
-                {multi ? <>Aperçu de la feuille « {sheet.name} » : e</> : "E"}n-têtes{" "}
+                En-têtes{" "}
                 {headerChanged || inspection.format === "csv" ? "choisis" : "détectés"} ligne{" "}
                 <strong>{headerValue}</strong>
                 {sheet.name && !multi ? <> (feuille « {sheet.name} »)</> : null}
@@ -576,8 +686,7 @@ export default function NouvelleAnalysePage() {
               className="w-28 rounded-tile border border-outline-variant bg-surface px-3 py-2 text-body-sm text-on-surface"
             />
             <span className="text-body-sm text-on-surface-variant">
-              Les lignes au-dessus (titres), les lignes vides, les lignes de formules sans données et la ligne TOTAL
-              sont écartées. Le fichier original n’est pas modifié.
+              Titres, lignes vides, lignes de formules sans données et ligne TOTAL sont écartés.
             </span>
           </div>
 
@@ -601,7 +710,7 @@ export default function NouvelleAnalysePage() {
                       </th>
                       {line.cells.map((cell, i) => (
                         <td key={i} className="max-w-48 truncate whitespace-nowrap px-2 py-1">
-                          {cellText(cell)}
+                          {cellText(cell, inspection.format !== "csv")}
                         </td>
                       ))}
                     </tr>
@@ -610,7 +719,10 @@ export default function NouvelleAnalysePage() {
               </tbody>
             </table>
           </div>
+          </>
+          ) : null}
 
+          {multi ? null : (
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -618,19 +730,13 @@ export default function NouvelleAnalysePage() {
               disabled={!canLaunch}
               onClick={() => void confirmReading()}
             >
-              {multi && selected.length > 1 ? `Analyser ${selected.length} feuilles` : "Lancer l’analyse"}
+              Lancer l’analyse
             </button>
-            <button
-              type="button"
-              className={btnSecondary}
-              onClick={() => {
-                setInspection(null);
-                setFile(null);
-              }}
-            >
+            <button type="button" className={btnSecondary} onClick={cancelReading}>
               Annuler
             </button>
           </div>
+          )}
         </section>
       ) : null}
 

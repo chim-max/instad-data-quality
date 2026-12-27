@@ -198,6 +198,8 @@ class SheetInspection(BaseModel):
     # Classeur : la feuille contient-elle un tableau ? Sinon, raison (« feuille vide »…).
     analysable: bool = True
     reason: str | None = None
+    # Contrôle « Structure du fichier à vérifier » de la feuille (absent = pas de doute signalé).
+    structure_check: StructureCheck | None = None
     preview: list[RawPreviewRow] = Field(default_factory=list)
 
 

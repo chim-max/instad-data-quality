@@ -441,6 +441,19 @@ def assess_structure(structure: dict[str, Any] | None, columns: list[str]) -> di
     return {"doubtful": bool(reasons), "reasons": reasons}
 
 
+def _sheet_check(name: str, guess: TableGuess) -> dict[str, Any]:
+    """`assess_structure` pour une feuille donnée (feuille désignée : pas de contrôle « mauvaise feuille »)."""
+    structure = {
+        "sheet_name": name,
+        "sheet_mode": "choisie",
+        "header_row": guess.header_row,
+        "header_mode": "détectée",
+        "header_confidence": guess.confidence,
+        "unnamed_columns": guess.unnamed_columns,
+    }
+    return assess_structure(structure, guess.columns)
+
+
 # ---------------------------------------------------------------------------- API du service
 
 
@@ -488,6 +501,8 @@ class StructureService:
                     "recommended": False,
                     "analysable": ok,
                     "reason": reason,
+                    # Même contrôle que la section C, pour cette feuille lue telle que détectée.
+                    "structure_check": _sheet_check(scan.name, g) if ok else None,
                     "preview": _raw_preview(scan.rows),
                 }
             )

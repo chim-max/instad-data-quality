@@ -191,3 +191,32 @@ def test_csv_header_row_only_when_asked(client):
 def test_header_row_must_be_positive(client, bad):
     res = _post(client, "export.csv", b"a,b\n1,2\n", "text/csv", header_row=bad)
     assert res.status_code == 422
+
+
+def test_inspect_flags_doubtful_sheet_structure(client):
+    """Même contrôle que la section C, par feuille : beaucoup de colonnes sans nom → à vérifier."""
+    wb = openpyxl.Workbook()
+    clean = wb.active
+    clean.title = "propre"
+    clean.append(HEADERS[:6])
+    for supplier, inv_date, due, number, billed, paid, _ in DATA:
+        clean.append([supplier, inv_date, due, number, billed, paid])
+    holes = wb.create_sheet("trous")
+    holes.append(["Nom du fournisseur", "Montant facturé", None, None, None, None])
+    for supplier, inv_date, due, number, billed, paid, _ in DATA:
+        holes.append([supplier, billed, inv_date, due, number, paid])
+    out = io.BytesIO()
+    wb.save(out)
+
+    res = client.post("/api/v1/analyses/inspect", files={"file": ("suivi.xlsx", io.BytesIO(out.getvalue()), XLSX)})
+    assert res.status_code == 200, res.text
+    sheets = {s["name"]: s for s in res.json()["sheets"]}
+    assert sheets["propre"]["structure_check"] == {"doubtful": False, "reasons": []}
+    assert sheets["trous"]["structure_check"]["doubtful"] is True
+    assert any("sans nom" in r for r in sheets["trous"]["structure_check"]["reasons"])
+
+    # CSV : réponse inchangée (pas de contrôle par feuille).
+    csv = client.post(
+        "/api/v1/analyses/inspect", files={"file": ("a.csv", io.BytesIO(b"id,v\n1,2\n"), "text/csv")}
+    ).json()
+    assert csv["sheets"][0].get("structure_check") is None

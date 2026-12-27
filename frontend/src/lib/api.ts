@@ -190,6 +190,8 @@ export interface SheetInspection {
   /** Faux : feuille vide ou sans tableau (marquée « non analysée »). */
   analysable?: boolean;
   reason?: string | null;
+  /** Même contrôle que la section C pour cette feuille ; absent = pas de doute signalé. */
+  structure_check?: StructureCheck | null;
   preview: { row: number; cells: (string | number | boolean | null)[] }[];
 }
 
