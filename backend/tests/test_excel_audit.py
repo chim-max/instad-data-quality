@@ -100,6 +100,10 @@ def test_formula_total_and_uncached_findings(client, tmp_data_dirs):
     assert mismatch["row_index"] == 8 - FIRST and mismatch["column_name"] == "Ecart"
     assert mismatch["severity"] == "to_verify"
     assert mismatch["extra"]["expected"] == "=C8-D8"
+    # Texte de la carte : numérotation Excel, lettre de colonne en majuscule, méthode et impact en clair.
+    assert mismatch["explanation"].startswith("Ligne Excel 8, colonne E (« Ecart »)")
+    assert mismatch["extra"]["check"].startswith("Formules de la colonne comparées")
+    assert mismatch["extra"]["impact"] and mismatch["extra"]["action"]
     (typed,) = by_cat["formula_typed"]
     assert typed["row_index"] == 10 - FIRST and typed["extra"]["excel_row"] == 10
 

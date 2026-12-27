@@ -292,7 +292,10 @@ function AnalysisDetailView() {
   // Compteurs de la section D : cas en attente / traités, calculés par le backend (mêmes
   // chiffres que la page Validation) ; repli sur la liste tant que le résumé n'est pas chargé.
   const counters = useMemo(() => {
-    const list = allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? []);
+    // Cartes de synthèse : une information, pas un cas (mêmes règles que le serveur).
+    const list = (allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? [])).filter(
+      (a) => !a.category.endsWith("_summary"),
+    );
     const pending = list.filter((a) => isOpen(a.status ?? "pending"));
     const caseKey = (a: Anomaly) => a.case_id ?? `card:${a.id}`;
     const errors = list.filter((a) => a.severity === "error");
@@ -314,7 +317,7 @@ function AnalysisDetailView() {
     const order: StatusGroup[] = ["pending", "ignored", "rejected", "resolved"];
     const cases = new Map<string, Set<StatusGroup>>();
     for (const a of allAnomalies.length > 0 ? allAnomalies : (analysis?.anomalies ?? [])) {
-      if (!isJudgmentCategory(a.category)) continue;
+      if (!isJudgmentCategory(a.category) || a.category.endsWith("_summary")) continue;
       const group = statusGroupOf(statusById.get(a.id) ?? a.status ?? "pending");
       if (!group) continue;
       const key = a.case_id ?? `card:${a.id}`;
@@ -1023,17 +1026,23 @@ function AnalysisDetailView() {
                 const detailsOpen = !collapsed.has(anomaly.id);
                 const excelRow = anomaly.extra?.excel_row;
                 const excelCol = anomaly.extra?.excel_column;
+                // Contrôles Excel : numérotation Excel uniquement (aussi hors du tableau E : ligne TOTAL).
+                const excelPlace = typeof excelRow === "number";
                 const meta = [
-                  anomaly.column_name ? `Colonne : ${anomaly.column_name}` : "Emplacement : fichier entier",
-                  anomaly.row_index != null ? `Ligne ${anomaly.row_index + 1}` : null,
-                  // Contrôle des formules : emplacement dans le fichier Excel (aussi hors du tableau E : ligne TOTAL).
-                  typeof excelRow === "number" && typeof excelCol === "string"
-                    ? `Ligne Excel ${excelRow}, colonne ${excelCol}${anomaly.extra?.outside_table ? " (hors du tableau E)" : ""}`
-                    : null,
+                  anomaly.column_name
+                    ? `Colonne : ${anomaly.column_name}`
+                    : excelPlace
+                      ? "Emplacement : ligne entière"
+                      : "Emplacement : fichier entier",
+                  excelPlace
+                    ? `Ligne Excel ${excelRow}${typeof excelCol === "string" ? `, colonne ${excelCol}` : ""}${anomaly.extra?.outside_table ? " (hors du tableau E)" : ""}`
+                    : anomaly.row_index != null
+                      ? `Ligne ${anomaly.row_index + 1}`
+                      : null,
                   anomaly.current_value != null && anomaly.current_value !== ""
                     ? `Valeur observée : ${anomaly.current_value}`
                     : null,
-                  anomaly.method ? `Méthode : ${anomaly.method}` : null,
+                  anomaly.method && !excelPlace ? `Méthode : ${anomaly.method}` : null,
                 ]
                   .filter(Boolean)
                   .join(" · ");
@@ -1041,7 +1050,13 @@ function AnalysisDetailView() {
                   <article
                     key={anomaly.id}
                     onClick={(e) => jumpToRow(e, anomaly)}
-                    title={anomaly.row_index != null ? `Cliquer pour voir la ligne ${anomaly.row_index + 1} dans l’aperçu` : undefined}
+                    title={
+                      anomaly.row_index != null
+                        ? excelPlace
+                          ? `Cliquer pour voir la ligne Excel ${excelRow} dans l’aperçu`
+                          : `Cliquer pour voir la ligne ${anomaly.row_index + 1} dans l’aperçu`
+                        : undefined
+                    }
                     className={`${cardClass} flex flex-col gap-4 ${anomaly.row_index != null ? "cursor-pointer hover:border-primary/40" : ""}`}
                   >
                     <header className="flex flex-wrap items-center justify-between gap-2">

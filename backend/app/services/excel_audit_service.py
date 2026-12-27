@@ -101,6 +101,91 @@ KIND_CATEGORY = {
     "variante_ecriture": SPELLING_VARIANT,
 }
 
+
+# Texte des cartes, en français courant : comment le contrôle a été fait, ce que cela change, que faire.
+KIND_TEXT = {
+    "formule_differente": (
+        "Formules de la colonne comparées sous forme relative (comme une recopie Excel) : celle-ci n'a pas la forme de la majorité.",
+        "Le résultat de cette ligne n'est pas calculé comme les autres : totaux et écarts peuvent être faux.",
+        "Ouvrir le fichier Excel, comparer avec la formule attendue, puis corriger la formule ou confirmer l'exception.",
+    ),
+    "nombre_saisi": (
+        "Cellule saisie à la main dans une colonne où les autres cellules sont des formules.",
+        "La valeur ne se met pas à jour quand les autres cellules de la ligne changent.",
+        "Remplacer par la formule de la colonne, ou confirmer que la saisie est voulue.",
+    ),
+    "somme_incomplete": (
+        "Plage de la formule de la ligne TOTAL comparée aux lignes de données.",
+        "Le total ne compte pas toutes les lignes : il est faux.",
+        "Étendre la plage de la somme à toutes les lignes de données.",
+    ),
+    "somme_autre_colonne": (
+        "Colonne additionnée par la formule de la ligne TOTAL comparée à la colonne du total.",
+        "Le total de cette colonne additionne une autre colonne.",
+        "Corriger la colonne dans la formule du total.",
+    ),
+    "total_saisi": (
+        "Ligne TOTAL : cellule saisie à la main au lieu d'une formule.",
+        "Le total ne suit pas les lignes : toute correction d'une ligne le rend faux.",
+        "Remplacer par une somme (=SOMME(…)) des lignes de données.",
+    ),
+    "recap_saisi": (
+        "Récapitulatif : nombre saisi à la main parmi des formules qui renvoient aux autres feuilles.",
+        "Ce chiffre ne suit pas la feuille qu'il résume : le récapitulatif peut être faux.",
+        "Remplacer par la formule qui renvoie à la bonne feuille.",
+    ),
+    "recap_meme_feuille": (
+        "Récapitulatif : feuille citée par chaque formule.",
+        "Deux lignes affichent le chiffre de la même feuille : une feuille est comptée deux fois, une autre manque.",
+        "Vérifier quelle ligne doit renvoyer à une autre feuille et corriger sa formule.",
+    ),
+    "erreur_excel": (
+        "Valeur enregistrée dans la cellule : un code d'erreur Excel.",
+        "La cellule n'a pas de valeur utilisable ; les calculs qui l'utilisent sont faux.",
+        "Corriger dans Excel la formule ou la donnée qui provoque l'erreur.",
+    ),
+    "texte_type": (
+        "Type des valeurs de la colonne, sur toutes les feuilles analysées : surtout des nombres ou des dates.",
+        "Ce texte n'est ni additionné ni comparé : totaux, moyennes et délais l'ignorent.",
+        "Saisir la valeur réelle, ou vider la cellule si elle est inconnue.",
+    ),
+    "nombre_en_texte": (
+        "Type des valeurs de la colonne, sur toutes les feuilles analysées : surtout des nombres.",
+        "Le nombre est enregistré comme du texte : il n'est pas additionné.",
+        "Ressaisir la valeur comme un nombre.",
+    ),
+    "format_minoritaire": (
+        "Forme des valeurs de la colonne (adresse IPv4, CVE, code) : plus de 90 % ont la même.",
+        "Recherches, filtres et rapprochements sur cette colonne ne trouveront pas cette valeur.",
+        "Corriger la valeur au format de la colonne d'après la source.",
+    ),
+    "signe_inattendu": (
+        "Signe des nombres de la colonne : plus de 95 % sont positifs.",
+        "S'il s'agit d'une erreur de saisie, ce zéro ou ce négatif fausse sommes et moyennes.",
+        "Vérifier la valeur dans la source (avoir, remboursement ?), puis corriger ou confirmer.",
+    ),
+    "valeur_en_double": (
+        "Colonne presque unique (au moins 90 % de valeurs distinctes) : même valeur, sans tenir compte de la casse, des espaces ni des accents.",
+        "Le même enregistrement peut être compté deux fois dans les totaux.",
+        "Comparer les lignes du groupe : supprimer la répétition ou corriger la valeur. L'original n'est pas en cause.",
+    ),
+    "ligne_repetee": (
+        "Lignes comparées sur les colonnes nommées, cases vides ignorées.",
+        "La même ligne est comptée plusieurs fois dans les totaux.",
+        "Supprimer la répétition s'il s'agit d'une double saisie, ou confirmer. L'original n'est pas en cause.",
+    ),
+    "variante_ecriture": (
+        "Valeurs de la colonne comparées sans casse, espaces ni accents.",
+        "Regroupements et comptages séparent deux écritures de la même valeur.",
+        "Uniformiser l'écriture sur la forme la plus fréquente.",
+    ),
+}
+
+
+def _upper_first(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 # ---------------------------------------------------------------------------- forme relative
 
 _STRING_RE = re.compile(r'"(?:[^"]|"")*"')
@@ -391,7 +476,7 @@ def _explain(f: dict[str, Any]) -> str:
     if kind == "erreur_excel":
         return f"La cellule {where}{col} affiche l'erreur Excel {f.get('value')}. Erreur certaine."
     if kind == "formule_differente":
-        return (f"{where.capitalize()}{col} : formule différente du reste de la colonne. Ici : {f.get('formula')} ; "
+        return (f"{_upper_first(where)}{col} : formule différente du reste de la colonne. Ici : {f.get('formula')} ; "
                 f"attendu : {f.get('expected')} ({f.get('reason')}). À vérifier.")
     if kind in {"somme_incomplete", "somme_autre_colonne"}:
         return f"Ligne TOTAL ({where}){col} : {f.get('formula')} — {f.get('reason')}. À vérifier."
@@ -400,7 +485,8 @@ def _explain(f: dict[str, Any]) -> str:
     if kind == "recap_meme_feuille":
         return f"Récapitulatif, {where}{col} : {f.get('formula')} — {f.get('reason')}. À vérifier."
     label = KIND_LABELS.get(kind, kind)
-    return f"{where.capitalize()}{col} : {label} ({f.get('value')}) — {f.get('reason')}. À vérifier."
+    value = f" ({f.get('value')})" if f.get("value") is not None else ""
+    return f"{_upper_first(where)}{col} : {label}{value} — {f.get('reason')}. À vérifier."
 
 
 def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedAnomaly]:
@@ -448,7 +534,8 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
                 method=f"excel_{kind}",
                 extra={k: f[k] for k in ("excel_row", "excel_column", "formula", "expected", "reason", "sheet",
                                          "missing_rows", "kind", "other_sheet", "group", "repeated_rows") if f.get(k) is not None}
-                | {"outside_table": pos is None},
+                | {"outside_table": pos is None}
+                | dict(zip(("check", "impact", "action"), KIND_TEXT.get(kind, ("", "", "")))),
             )
         )
     count = int(audit.get("uncached_count") or 0)

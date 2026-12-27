@@ -404,6 +404,8 @@ class CaseService:
         """
         groups: dict[str, set[str]] = {}
         for a in anomalies:
+            if a.category in SUMMARY_CATEGORIES:
+                continue  # carte de synthèse : une information, pas un cas à traiter (ni dans D, ni dans F)
             group = STATUS_GROUP.get(states.get(a.id, AnomalyState()).status)
             if group is None:  # obsolète : plus affichée
                 continue

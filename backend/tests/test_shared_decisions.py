@@ -154,7 +154,8 @@ def test_column_card_stays_pending_until_decided(client, shared_csv):
 def test_case_counts_cover_every_listed_anomaly(client, shared_csv):
     analysis_id = _create(client, shared_csv)
     anomalies = _anomalies(client, analysis_id)
-    cases = {a["case_id"] or f"card:{a['id']}" for a in anomalies.values()}
+    # Cartes de synthèse (« …_summary ») : une information, pas un cas (ni dans D, ni dans F).
+    cases = {a["case_id"] or f"card:{a['id']}" for a in anomalies.values() if not a["category"].endswith("_summary")}
     counts = _cases(client, analysis_id)
     assert counts["total"] == len(cases)
     assert counts["pending"] == counts["total"] and counts["treated"] == 0

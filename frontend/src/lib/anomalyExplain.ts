@@ -63,6 +63,16 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
     };
   }
 
+  // Contrôles Excel : textes en français courant fournis par le serveur, numérotation Excel uniquement.
+  if (typeof extra.check === "string" && extra.check) {
+    return {
+      pourquoi: a.explanation,
+      methode: extra.check,
+      impact: typeof extra.impact === "string" && extra.impact ? extra.impact : a.explanation,
+      action: typeof extra.action === "string" && extra.action ? extra.action : "Vérifier la cellule dans le fichier Excel.",
+    };
+  }
+
   switch (a.category) {
     case "missing": {
       const n = num(extra, "null_count");
