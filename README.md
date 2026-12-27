@@ -47,7 +47,7 @@ instad-data-quality-ai/
 ### 1. Backend
 
 ```powershell
-cd C:\Users\T490\Documents\instad-data-quality
+# depuis la racine du dépôt
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r backend\requirements.txt
@@ -57,7 +57,7 @@ python backend\scripts\generate_samples.py
 ### 2. Frontend
 
 ```powershell
-cd C:\Users\T490\Documents\instad-data-quality\frontend
+cd frontend
 npm install
 ```
 
@@ -65,12 +65,35 @@ Le fichier `frontend\.env.local` pointe déjà vers `http://127.0.0.1:8000/api/v
 
 ## Lancement
 
+### Démarrage rapide (à copier-coller)
+
+Backend — depuis la racine du dépôt :
+
+```powershell
+cd backend
+py -m uvicorn app.main:app --reload --reload-dir app --host 127.0.0.1 --port 8000
+```
+
+Frontend — dans un **second** terminal, depuis la racine du dépôt :
+
+```powershell
+cd frontend
+npm run dev
+```
+
+- API : http://127.0.0.1:8000/docs · Interface : http://127.0.0.1:3000
+- Garder `--reload-dir app` : sans lui, le serveur redémarre dès qu’un fichier `.py` change
+  ailleurs dans `backend` (tests, scripts), ce qui interrompt une analyse de classeur en cours.
+- Arrêter un serveur : `Ctrl+C` dans son terminal.
+
+### Installation complète (environnement virtuel)
+
 Ouvrir **deux** terminaux PowerShell.
 
 ### Terminal A — API
 
 ```powershell
-cd C:\Users\T490\Documents\instad-data-quality
+# depuis la racine du dépôt
 .\.venv\Scripts\Activate.ps1
 $env:PYTHONPATH = "$PWD\backend"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --reload-dir backend\app --host 127.0.0.1 --port 8000
@@ -82,7 +105,7 @@ Documentation interactive : http://127.0.0.1:8000/docs
 ### Terminal B — Interface
 
 ```powershell
-cd C:\Users\T490\Documents\instad-data-quality\frontend
+cd frontend
 npm run dev
 ```
 
@@ -99,7 +122,7 @@ Interface : http://127.0.0.1:3000
 ## Tests
 
 ```powershell
-cd C:\Users\T490\Documents\instad-data-quality
+# depuis la racine du dépôt
 .\.venv\Scripts\Activate.ps1
 $env:PYTHONPATH = "$PWD\backend"
 pytest backend\tests -v
