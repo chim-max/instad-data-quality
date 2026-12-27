@@ -744,6 +744,23 @@ function AnalysisDetailView() {
                 </div>
               ))}
             </dl>
+            {analysis.rules_profile &&
+            (analysis.rules_profile.min_columns ?? 0) > 0 &&
+            analysis.rules_profile.matched_columns.length < (analysis.rules_profile.min_columns ?? 0) ? (
+              <div
+                role="note"
+                className="rounded-tile border border-warning/40 bg-warning-container px-4 py-3 text-body-sm text-on-warning-container"
+              >
+                <strong>Profil « {analysis.rules_profile.label} » peu adapté à cette feuille.</strong>{" "}
+                {analysis.rules_profile.matched_columns.length === 0
+                  ? "Profil choisi, mais aucune de ses colonnes n’est dans cette feuille : aucune règle appliquée."
+                  : `Seulement ${analysis.rules_profile.matched_columns.length} de ses colonnes trouvée(s) sur ${
+                      analysis.rules_profile.profile_columns
+                    } (il en faut ${analysis.rules_profile.min_columns} pour une activation automatique) : ${
+                      analysis.rules_profile.rules_applied
+                    } règle(s) appliquée(s).`}
+              </div>
+            ) : null}
             {analysis.structure ? (
               <p className="text-body-sm text-on-surface-variant">
                 <span className="text-label-sm uppercase">Lecture du fichier : </span>
@@ -868,10 +885,16 @@ function AnalysisDetailView() {
                 </div>
                 {score.notes?.verdict === "coherence_not_evaluated" ? (
                   <InfoBlock>
-                    Aucune règle de cohérence n’a pu être contrôlée sur cette feuille (pas de règle métier, ou petite
-                    feuille récapitulative) : les 20 points de la Cohérence ne disent rien de sa qualité.
+                    Aucun contrôle de cohérence n’a pu tourner sur cette feuille : les 20 points de la Cohérence ne
+                    disent rien de sa qualité.
+                  </InfoBlock>
+                ) : score.notes?.level_coherence === "partial" ? (
+                  <InfoBlock>
+                    Seuls les contrôles Excel (formules, totaux, ordre des dates) ont été appliqués ; aucune règle
+                    métier.
                   </InfoBlock>
                 ) : null}
+                {score.notes?.profile_status ? <InfoBlock>{score.notes.profile_status}.</InfoBlock> : null}
                 <DimensionLevels notes={score.notes ?? {}} />
                 {analysis.structure?.uncached_formulas ? (
                   <div

@@ -342,6 +342,9 @@ class ProfileRulesService:
                     "profile_label": profile.label,
                     "mode": active.mode,
                     "matched_columns": active.matched,
+                    # Colonnes du profil réellement trouvées / attendues (statut honnête des dimensions).
+                    "profile_columns": len(profile.activation_columns),
+                    "min_columns": profile.min_columns,
                     "rules_applied": n_rules,
                     "rules_broken": broken,
                     "checked_cells": checked,

@@ -141,6 +141,9 @@ export interface RulesProfileInfo {
   /** « auto » : détecté d'après les colonnes ; « choisi » : sélectionné à l'import. */
   mode: "auto" | "choisi";
   matched_columns: string[];
+  /** Colonnes de détection du profil, et minimum pour une activation automatique (0 : inconnu). */
+  profile_columns?: number;
+  min_columns?: number;
   rules_applied: number;
   rules_broken: number;
 }

@@ -242,15 +242,31 @@ class ScoringService:
         level("uniqueness", "measured" if has_rows else "not_measured",
               "lignes en double" + (" et valeurs en double des colonnes presque uniques (contrôles Excel)" if excel else ""))
 
+        prof = next((a for a in anomalies if a.category == "profile_summary"), None)
+        pextra = (prof.extra or {}) if prof is not None else {}
+        prof_rules = int(pextra.get("rules_applied") or 0)
+        # Contrôles de valeurs du profil vraiment appliqués à une colonne (IP, CVE, CVSS, liste…) ; le contrôle
+        # « formule » de toute colonne de texte (injection =, +, -, @) ne suffit pas à dire la validité mesurée.
+        domain_rules = [r for r in pextra.get("rules") or [] if r.get("kind") == "valeur" and r.get("column")
+                        and not r.get("skipped") and r.get("id") != "formule"]
+        profile_note = ""
+        if prof is not None and not pextra.get("matched_columns"):
+            profile_note = "Profil choisi, mais aucune de ses colonnes n'est dans cette feuille : aucune règle appliquée"
+        elif prof is not None and prof_rules == 0 and not domain_rules:
+            profile_note = (f"Profil « {pextra.get('profile_label') or pextra.get('profile')} » : aucune de ses règles "
+                            "ne s'applique aux colonnes de cette feuille")
+        if profile_note:
+            out["profile_status"] = profile_note
         _, _, parts = ScoringService.validity_counts(anomalies)
-        if any(p.startswith(("domaines SPSS", "formats du profil")) for p in parts):
+        if "domaines SPSS" in parts or domain_rules:
             level("validity", "measured", "valeurs comparées aux valeurs permises (" + ", ".join(parts) + ")")
         elif parts:
-            level("validity", "partial", "formats seulement (" + ", ".join(parts) + ") : pas de liste de valeurs permises")
+            level("validity", "partial", "formats seulement (" + ", ".join(parts) + ") : pas de liste de valeurs permises"
+                  + (f" ({profile_note})" if profile_note else ""))
         else:
-            level("validity", "not_measured", "aucun contrôle de format possible sur ces colonnes")
+            level("validity", "not_measured", "aucun contrôle de format possible sur ces colonnes"
+                  + (f" ({profile_note})" if profile_note else ""))
 
-        prof = next((a for a in anomalies if a.category == "profile_summary"), None)
         names = [c.name for c in profile.columns]
         rules = any(r.search(n) for n in names for r in (AGE_RE, SIZE_RE, INCOME_RE))
         coherence_kinds = {k for k in (excel or {}).get("by_kind", {}) if xl.dimension_of(k) == "coherence"}
@@ -258,13 +274,16 @@ class ScoringService:
             any(int(excel.get(k) or 0) for k in ("formula_columns", "order_pairs", "conditional_rules"))
             or bool(excel.get("total_row")) or excel.get("summary_sheet") or bool(coherence_kinds)
         )
-        if prof is not None or rules:
+        # « Mesurée » seulement si au moins une règle métier a vraiment été appliquée.
+        suffix = f" ({profile_note})" if profile_note else ""
+        if prof_rules > 0 or rules:
             level("coherence", "measured", "règles métier appliquées aux colonnes" + (" et contrôles Excel" if excel_ran else ""))
         elif excel_ran:
             level("coherence", "partial",
-                  "contrôles Excel seulement (formules, totaux, ordre des dates, vides conditionnels) : pas de règle métier")
+                  "contrôles Excel seulement (formules, totaux, ordre des dates, vides conditionnels) : pas de règle métier"
+                  + suffix)
         else:
-            level("coherence", "not_measured", "aucune règle de cohérence ne s'applique à ces colonnes")
+            level("coherence", "not_measured", "aucune règle de cohérence ne s'applique à ces colonnes" + suffix)
 
         numeric = any(c.dtype.startswith(("int", "float", "Int", "Float")) for c in profile.columns)
         outliers_ran = any(a.category == "outlier_summary" for a in anomalies) or (profile.row_count >= 15 and numeric)
@@ -286,7 +305,7 @@ class ScoringService:
         else:
             level("timeliness", "not_measured", "aucune colonne de dates")
 
-        small_summary = bool(excel and excel.get("summary_sheet")) and profile.row_count < 15
-        if out["level_coherence"] == "not_measured" or small_summary:
+        # « Contrôles de cohérence non évalués » seulement quand aucun contrôle de cohérence n'a tourné.
+        if out["level_coherence"] == "not_measured":
             out["verdict"] = "coherence_not_evaluated"
         return out

@@ -429,7 +429,8 @@ def test_learned_rules_in_a_workbook_analysis(client, monkeypatch):
     assert notes["level_timeliness"] == "partial"
 
 
-def test_small_summary_sheet_says_coherence_not_evaluated(client):
+def test_summary_sheet_with_a_profile_whose_columns_are_absent(client):
+    """Récapitulatif + profil « journaux de sécurité » choisi : aucune de ses colonnes, aucune règle appliquée."""
     wb = openpyxl.Workbook()
     recap = wb.active
     recap.title = "recap"
@@ -438,14 +439,37 @@ def test_small_summary_sheet_says_coherence_not_evaluated(client):
         supplier_sheet(wb.create_sheet(month), mismatch_row=None, typed_row=None, total=False)
         recap.cell(row=i, column=1, value=month)
         recap.cell(row=i, column=2, value=f"={month}!C{LAST}")
+    recap["A5"], recap["B5"] = "AVRIL", 42  # saisi à la main : un contrôle Excel retire des points
     out = io.BytesIO()
     wb.save(out)
     res = client.post("/api/v1/analyses", files={"file": ("recap.xlsx", io.BytesIO(out.getvalue()), XLSX)},
-                      data={"sheet_name": "recap"})
+                      data={"sheet_name": "recap", "rules_profile": "cyber"})
     assert res.status_code == 201, res.text
     analysis = res.json()["analysis"]
-    assert analysis["structure"]["sheet_name"] == "recap"
-    assert analysis["score"]["notes"]["verdict"] == "coherence_not_evaluated"
+    notes, profile = analysis["score"]["notes"], analysis["rules_profile"]
+    assert profile["mode"] == "choisi" and profile["matched_columns"] == [] and profile["rules_applied"] == 0
+    assert profile["min_columns"] == 6 and profile["profile_columns"] > 6
+    assert notes["profile_status"].startswith("Profil choisi, mais aucune de ses colonnes n'est dans cette feuille")
+    # Contrôles Excel faits (récapitulatif) : Cohérence « en partie », pas « non évalués », jamais « mesurée ».
+    assert analysis["score"]["coherence"] < 20.0
+    assert notes["level_coherence"] == "partial" and "verdict" not in notes
+    assert notes["level_validity"] != "measured"
+
+
+def test_no_coherence_check_at_all_says_not_evaluated(client):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for col, name in enumerate(["Nom", "Ville", "Note"], start=1):
+        ws.cell(row=1, column=col, value=name)
+    for r in range(2, 8):
+        ws.cell(row=r, column=1, value=f"Personne {r}")
+        ws.cell(row=r, column=2, value="Ville A" if r % 2 else "Ville B")
+        ws.cell(row=r, column=3, value=f"note {r}")
+    out = io.BytesIO()
+    wb.save(out)
+    notes = _upload(client, out.getvalue())["score"]["notes"]
+    assert notes["level_coherence"] == "not_measured" and notes["verdict"] == "coherence_not_evaluated"
+    assert "profile_status" not in notes
 
 
 def test_csv_dimension_levels_without_excel_checks(client, sample_csv):

@@ -526,11 +526,19 @@ class AnalysisService:
         if card is None or not card.extra_json:
             return None
         extra = json.loads(card.extra_json)
+        if "profile_columns" not in extra:  # analyse antérieure : lu dans la définition du profil
+            from app.rules.profiles import get_profile
+
+            known = get_profile(str(extra.get("profile")))
+            if known is not None:
+                extra["profile_columns"], extra["min_columns"] = len(known.activation_columns), known.min_columns
         return RulesProfileInfo(
             id=str(extra.get("profile")),
             label=str(extra.get("profile_label") or extra.get("profile")),
             mode="choisi" if extra.get("mode") == "choisi" else "auto",
             matched_columns=list(extra.get("matched_columns") or []),
+            profile_columns=int(extra.get("profile_columns") or 0),
+            min_columns=int(extra.get("min_columns") or 0),
             rules_applied=int(extra.get("rules_applied") or 0),
             rules_broken=int(extra.get("rules_broken") or 0),
         )

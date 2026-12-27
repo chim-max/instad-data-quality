@@ -146,6 +146,9 @@ class RulesProfileInfo(BaseModel):
     label: str
     mode: Literal["auto", "choisi"] = "auto"
     matched_columns: list[str] = Field(default_factory=list)
+    # Colonnes de détection du profil, et minimum pour une activation automatique.
+    profile_columns: int = 0
+    min_columns: int = 0
     rules_applied: int = 0
     rules_broken: int = 0
 
