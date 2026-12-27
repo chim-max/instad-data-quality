@@ -66,12 +66,16 @@ DATE_ORDER = "date_order"
 DATE_FAR = "date_far"
 CONDITIONAL_EMPTY = "conditional_empty"
 ISOLATED_ROW = "isolated_row"
+AMOUNT_ORDER = "amount_order"
+IMPOSSIBLE_DATE = "impossible_date"
 SUMMARY_CATEGORY = "excel_audit_summary"
 AUDIT_CATEGORIES = {
     FORMULA_MISMATCH, FORMULA_TYPED, TOTAL_CHECK, SUMMARY_CHECK, EXCEL_ERROR,
     TYPE_MISMATCH, FORMAT_MINORITY, SIGN_UNEXPECTED, DUPLICATE_VALUE, ROW_REPEATED, SPELLING_VARIANT,
-    DATE_ORDER, DATE_FAR, CONDITIONAL_EMPTY, ISOLATED_ROW,
+    DATE_ORDER, DATE_FAR, CONDITIONAL_EMPTY, ISOLATED_ROW, AMOUNT_ORDER, IMPOSSIBLE_DATE,
 }
+# Constats certains (« erreur certaine ») ; tous les autres sont « à vérifier ».
+CERTAIN_KINDS = {"erreur_excel", "date_impossible"}
 
 KIND_LABELS = {
     "formule_differente": "formule différente du reste de la colonne",
@@ -94,6 +98,8 @@ KIND_LABELS = {
     "vide_inattendu": "case vide alors qu'elle est d'habitude remplie",
     "rempli_inattendu": "case remplie alors qu'elle est d'habitude vide",
     "ligne_isolee": "ligne isolée",
+    "montant_superieur": "ordre habituel de deux montants non respecté",
+    "date_impossible": "date impossible saisie en texte",
 }
 KIND_CATEGORY = {
     "formule_differente": FORMULA_MISMATCH,
@@ -116,10 +122,12 @@ KIND_CATEGORY = {
     "vide_inattendu": CONDITIONAL_EMPTY,
     "rempli_inattendu": CONDITIONAL_EMPTY,
     "ligne_isolee": ISOLATED_ROW,
+    "montant_superieur": AMOUNT_ORDER,
+    "date_impossible": IMPOSSIBLE_DATE,
 }
 
 # Dimension du score où compte chaque constat ; les autres comptent dans la Cohérence.
-VALIDITY_KINDS = {"erreur_excel", "texte_type", "nombre_en_texte", "format_minoritaire"}
+VALIDITY_KINDS = {"erreur_excel", "texte_type", "nombre_en_texte", "format_minoritaire", "date_impossible"}
 UNIQUENESS_KINDS = {"valeur_en_double", "ligne_repetee"}
 PLAUSIBILITY_KINDS = {"date_eloignee"}
 
@@ -230,6 +238,16 @@ KIND_TEXT = {
         "Règle apprise sur toutes les feuilles analysées : cette colonne reste vide quand l'autre colonne citée a cette valeur.",
         "La case contredit l'autre colonne de la ligne : l'une des deux est peut-être fausse.",
         "Vérifier les deux cases dans la source, puis corriger ou confirmer.",
+    ),
+    "montant_superieur": (
+        "Deux colonnes de montants comparées sur toutes les feuilles analysées : la 1re n'est presque jamais au-dessus de la 2de.",
+        "Un paiement au-dessus du montant facturé (ou un cas semblable) fausse le reste à payer et les totaux.",
+        "Vérifier les deux montants dans la source (trop-perçu, avoir ?), puis corriger ou confirmer.",
+    ),
+    "date_impossible": (
+        "Date saisie en texte, lue jour d'abord : ce jour n'existe pas dans ce mois.",
+        "La date n'est pas utilisable : délais, tris et filtres par période l'ignorent ou la placent mal.",
+        "Corriger la date d'après la source.",
     ),
     "ligne_isolee": (
         "Ligne du tableau avec une seule cellule remplie.",
@@ -543,6 +561,8 @@ def _explain(f: dict[str, Any]) -> str:
     kind = f["kind"]
     if kind == "erreur_excel":
         return f"La cellule {where}{col} affiche l'erreur Excel {f.get('value')}. Erreur certaine."
+    if kind == "date_impossible":
+        return f"{_upper_first(where)}{col} : date impossible ({f.get('value')}) — {f.get('reason')}. Erreur certaine."
     if kind == "formule_differente":
         return (f"{_upper_first(where)}{col} : formule différente du reste de la colonne. Ici : {f.get('formula')} ; "
                 f"attendu : {f.get('expected')} ({f.get('reason')}). À vérifier.")
@@ -580,7 +600,7 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
         ):
             continue  # groupe déjà signalé comme doublons exacts (toutes colonnes)
         column = f.get("column") if f.get("column") in {str(c) for c in df.columns} else None
-        certain = kind == "erreur_excel"
+        certain = kind in CERTAIN_KINDS
         by_kind[kind] += 1
         items.append((kind, pos, column, f.get("repeated_rows")))
         value = f.get("value") if f.get("value") is not None else f.get("formula")
@@ -689,12 +709,12 @@ def uncached_exempt(structure: dict[str, Any] | None) -> dict[str, pd.Series]:
 
 
 def outlier_excluded(structure: dict[str, Any] | None) -> list[str]:
-    """Colonnes de formules dont une partie des résultats n'est pas enregistrée : atypiques non calculés."""
+    """Colonnes surtout faites de formules (au moins 75 %) : pas de contrôle des valeurs atypiques. Une valeur
+    calculée suit les autres colonnes de la ligne ; c'est la formule qui est contrôlée."""
     audit = _audit(structure)
     if audit is None:
         return []
-    formula_columns = set(audit.get("formula_columns") or [])
-    return [c for c, p in (audit.get("uncached") or {}).items() if p and c in formula_columns]
+    return [str(c) for c in audit.get("formula_columns") or []]
 
 
 def merge_exempt(*parts: dict[str, pd.Series]) -> dict[str, pd.Series]:

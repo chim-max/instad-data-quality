@@ -13,12 +13,15 @@ Seuils (nos propres choix, fixés avant la comparaison aux fichiers de test) :
 - ligne répétée : au moins 3 cellules remplies, colonnes sans nom ignorées ;
 - ordre de deux colonnes de dates : au moins 20 lignes avec les deux dates (classeur entier, par nom de
   colonne), et au moins 95 % des lignes où la 1re n'est pas après la 2de ;
+- ordre de deux colonnes de montants (« payé » pas au-dessus du « facturé ») : mêmes seuils, au moins 20 lignes
+  avec les deux nombres saisis (formules exclues) et au moins 95 % où le 1er n'est pas au-dessus du 2d ;
 - date éloignée : au moins 10 dates dans la colonne sur la feuille, 90 % à moins de 92 jours (3 mois)
   de la date médiane de la feuille ; les autres sont signalées ;
 - vide conditionnel : une colonne vide dans au moins 90 % des lignes où une condition est vraie
   (autre colonne vide, ou égale à un groupe de valeurs : celles où la colonne est vide plus d'une fois sur
   deux ; au moins 5 lignes) et remplie dans au moins 90 % des autres lignes (au moins 5) : ses vides sous la
-  condition sont « vides attendus ». Les cellules de formule de la colonne sont ignorées.
+  condition sont « vides attendus ». Une formule avec un résultat enregistré compte comme remplie ; une formule
+  sans résultat est ignorée.
   (Groupe de valeurs et cellules de formule : réglés après une 1re comparaison aux classeurs de test.)
 - ligne isolée : une seule cellule remplie, dans un tableau d'au moins 3 colonnes nommées.
 """
@@ -32,6 +35,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, time
 from typing import Any
 
+from app.services.format_service import DATE_KEYWORDS
 from app.services.structure_service import SheetScan, TableGuess, _is_empty
 
 MIN_TYPED = 5
@@ -120,6 +124,7 @@ def digest(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
             continue
         cells = []
         formulas: list[int] = []
+        raw: dict[int, str] = {}  # textes avec espaces en début ou fin (le résumé les retire)
         for pos, r in enumerate(guess.source_rows):
             value = r.values[i] if i < len(r.values) else None
             formula = i < len(r.formulas) and r.formulas[i]
@@ -128,7 +133,10 @@ def digest(scan: SheetScan, guess: TableGuess) -> dict[str, Any]:
             kind = _kind(value)
             if kind != "empty":
                 cells.append((pos, r.number, kind, _plain(value), bool(formula)))
-        columns[norm(name)] = {"name": name, "index": i, "cells": cells, "formulas": formulas}  # positions des formules
+                if isinstance(value, str) and value != value.strip():
+                    raw[pos] = value
+        # formulas : positions des formules ; raw : texte saisi tel quel quand il a des espaces en trop
+        columns[norm(name)] = {"name": name, "index": i, "cells": cells, "formulas": formulas, "raw": raw}
     # (position, ligne Excel, cellules remplies ou formules, colonne de la 1re cellule remplie)
     positions = []
     for pos, r in enumerate(guess.source_rows):
@@ -170,6 +178,7 @@ def audit_values(own: dict[str, Any], others: list[dict[str, Any]], add, order: 
 
     order = order or [own["sheet"]]  # ordre des feuilles du classeur : l'original est la 1re occurrence
     date_keys: list[str] = []
+    number_keys: list[str] = []
     far_columns = 0
     validity_checked = 0  # cellules d'une colonne où un type ou un format dominant a été appris
     for key, col in own["columns"].items():
@@ -187,12 +196,14 @@ def audit_values(own: dict[str, Any], others: list[dict[str, Any]], add, order: 
             validity_checked += sum(1 for c in cells if not c[4])
         _signs(name, i, cells, pooled, add)
         _unique(name, i, key, cells, pooled, own, others, order, add)
-        _variants(name, i, cells, pooled, add)
+        _variants(name, i, key, own, others, add)
         if dominant == "date":
             date_keys.append(key)
             far_columns += _far_dates(name, i, cells, add)
+        elif dominant == "number":
+            number_keys.append(key)
     _rows(own, others, order, add)
-    pairs = _order(own, others, date_keys, add)
+    pairs = _order(own, others, date_keys, add) + _amount_order(own, others, number_keys, add)
     rules = _conditional(own, others, add, expected)
     _isolated(own, add, expected)
     for d in (own, *others):
@@ -286,6 +297,46 @@ def _order(own, others, date_keys: list[str], add) -> int:
     return learned
 
 
+def _show_amount(value: float) -> str:
+    return f"{value:,.2f}".replace(",", "\u202f").replace(".", ",")
+
+
+def _amount_order(own, others, number_keys: list[str], add) -> int:
+    """12 bis. Ordre appris de deux colonnes de montants (« payé » pas au-dessus du « facturé »), mêmes seuils que
+    les dates ; nombres saisis seulement (une formule suit sa colonne, contrôlée à part)."""
+    learned = 0
+    sheets = [own, *others]
+
+    def typed(d, key):
+        return {pos: v for pos, _r, kind, v, f in (d["columns"].get(key) or {}).get("cells", []) if kind == "number" and not f}
+
+    for a in number_keys:
+        for b in number_keys:
+            if a == b:
+                continue
+            n = below = strict = 0
+            for d in sheets:
+                xa, xb = typed(d, a), typed(d, b)
+                for pos in xa.keys() & xb.keys():
+                    n += 1
+                    below += xa[pos] <= xb[pos]
+                    strict += xa[pos] < xb[pos]
+            if n < MIN_ORDER or below < ORDER_SHARE * n or strict == 0:
+                continue
+            learned += 1
+            ca, cb = own["columns"][a], own["columns"][b]
+            xa, xb = typed(own, a), typed(own, b)
+            rows = {pos: row for pos, row, *_ in own.get("positions") or []}
+            for pos in sorted(xa.keys() & xb.keys()):
+                if xa[pos] > xb[pos]:
+                    add("montant_superieur", ca["name"], ca["index"], rows.get(pos, pos), pos, value=_show(xa[pos]),
+                        pair=[ca["name"], cb["name"]],
+                        reason=f"« {ca['name']} » ({_show_amount(xa[pos])}) est au-dessus de « {cb['name']} » "
+                        f"({_show_amount(xb[pos])}) : l'ordre habituel n'est pas respecté ({round(100 * below / n)} % "
+                        f"des {n} lignes ont « {ca['name']} » inférieur ou égal)")
+    return learned
+
+
 def _far_dates(name, i, cells, add) -> int:
     """13. Date à plus de 3 mois de la date médiane de la feuille, quand presque toutes en sont proches."""
     dated = [(pos, row, datetime.fromisoformat(day)) for pos, row, kind, value, _ in cells
@@ -314,7 +365,8 @@ def _conditions(sheets, target: str, cond: str) -> tuple | None:
         if target not in d["columns"] or cond not in d["columns"]:
             continue
         t, c = _by_pos(d, target), _by_pos(d, cond)
-        skip = set(d["columns"][target]["formulas"])  # formules : vide = résultat non enregistré, ignoré
+        # Formule sans résultat enregistré : ignorée ; avec un résultat, la case compte comme remplie.
+        skip = set(d["columns"][target]["formulas"]) - set(t)
         for pos, _row in _real(d):
             if pos in skip:
                 continue
@@ -373,7 +425,7 @@ def _conditional(own, others, add, expected: dict[str, list[int]]) -> int:
             shown = ", ".join(f"« {v} »" for v in sorted(label)[:4])
             when = f"« {cc['name']} » vaut {shown}"
             other = f"« {cc['name']} » a une autre valeur"
-        skip = set(tc["formulas"])  # cellules de formule : jamais « vide attendu » ni « à vérifier » ici
+        skip = set(tc["formulas"]) - set(t)  # formule sans résultat enregistré : ni « vide attendu » ni « à vérifier »
         for pos, row in _real(own):
             if pos in skip:
                 continue
@@ -444,7 +496,11 @@ def _types(name, i, cells, pooled, dominant, add) -> None:
         if kind != "text" or formula or value in EXCEL_ERRORS:
             continue
         if dominant == "date" and _DATE_TEXT.match(value):
-            continue  # date saisie en texte (jj/mm/aa) : acceptée comme date
+            # Date saisie en texte (jj/mm/aa) : acceptée comme date si elle existe. Une date impossible
+            # (31/04) est une erreur certaine, sauf si le contrôle des dates lit déjà la colonne (nom « date »).
+            if _day(value, "text") is None and not any(k in name.lower() for k in DATE_KEYWORDS):
+                add("date_impossible", name, i, row, pos, value=value, reason="cette date n'existe pas (jour ou mois impossible)")
+            continue
         if dominant == "number" and _NUMBER_TEXT.match(value):
             add("nombre_en_texte", name, i, row, pos, value=value, reason="nombre saisi en texte, il ne se calcule pas")
         else:
@@ -561,23 +617,29 @@ def _unique(name, i, key, cells, pooled, own, others, order, add) -> None:
     _report_groups("valeur_en_double", name, i, groups, own, add, "valeur qui devrait être unique, présente")
 
 
-def _variants(name, i, cells, pooled, add) -> None:
-    """11. Variante d'écriture d'une valeur plus fréquente (espaces, casse, accents)."""
-    raw = Counter(str(value) for _, _, kind, value, _ in pooled if kind == "text")
+def _texts(d: dict[str, Any], key: str) -> list[tuple[int, int, str]]:
+    """(position, ligne Excel, texte tel que saisi, espaces de début et de fin compris)."""
+    col = d["columns"].get(key) or {}
+    raw = col.get("raw") or {}
+    return [(pos, row, raw.get(pos, str(value))) for pos, row, kind, value, _ in col.get("cells", []) if kind == "text"]
+
+
+def _variants(name, i, key, own, others, add) -> None:
+    """11. Variante d'écriture d'une valeur plus fréquente (espaces, casse, accents), sur le texte tel que saisi."""
+    raw = Counter(text for d in (own, *others) for _, _, text in _texts(d, key))
     groups: dict[str, Counter] = defaultdict(Counter)
     for text, n in raw.items():
         groups[norm(text)][text] += n
-    for pos, row, kind, value, _ in cells:
-        if kind != "text":
-            continue
+    for pos, row, value in _texts(own, key):
         group = groups.get(norm(value))
         if not group or len(group) < 2:
             continue
         best, best_n = group.most_common(1)[0]
-        if best == value or group[str(value)] >= best_n:
+        if best == value or group[value] >= best_n:
             continue
+        spaces = " ; espaces en trop" if value.strip() != value or "  " in value else ""
         add("variante_ecriture", name, i, row, pos, value=value,
-            reason=f"variante d'écriture de « {best} » ({best_n} fois)")
+            reason=f"variante d'écriture de « {best} » ({best_n} fois{spaces})")
 
 
 def _rows(own, others, order, add) -> None:

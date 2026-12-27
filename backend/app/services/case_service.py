@@ -111,6 +111,8 @@ CATEGORY_LABELS = {
     "date_far": "Date loin des autres",
     "conditional_empty": "Vide conditionnel",
     "isolated_row": "Ligne isolée",
+    "amount_order": "Ordre des montants",
+    "impossible_date": "Date impossible",
 }
 
 

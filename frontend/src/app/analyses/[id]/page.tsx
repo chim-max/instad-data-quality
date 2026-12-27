@@ -1035,6 +1035,8 @@ function AnalysisDetailView() {
                   <option value="date_far">Date loin des autres</option>
                   <option value="conditional_empty">Vide conditionnel</option>
                   <option value="isolated_row">Ligne isolée</option>
+                  <option value="amount_order">Ordre des montants</option>
+                  <option value="impossible_date">Date impossible</option>
                 </select>
               </div>
             </div>

@@ -348,6 +348,8 @@ export function categoryLabel(category: string): string {
     date_far: "Date loin des autres",
     conditional_empty: "Vide conditionnel",
     isolated_row: "Ligne isolée",
+    amount_order: "Ordre des montants",
+    impossible_date: "Date impossible",
   };
   return map[category] ?? category;
 }

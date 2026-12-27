@@ -477,3 +477,74 @@ def test_conditional_rule_on_a_group_of_values_and_formula_cells():
     rows += [("Clos", True, False)] * 20 + [("Clos", False, True)] * 3  # 3 formules sans résultat : ignorées
     label, hold, hold_empty, rest, rest_filled = ev._conditions([sheet(rows)], "cloture", "statut")
     assert label == frozenset({"ouvert", "en cours"}) and (hold, hold_empty) == (14, 13) and (rest, rest_filled) == (20, 20)
+
+
+# ---------------------------------------------------------------------------- commit D
+
+
+def invoices() -> bytes:
+    """Deux feuilles fictives de 14 factures : payé ≤ facturé, échéance saisie en texte, mode de paiement."""
+    wb = openpyxl.Workbook()
+    a = wb.active
+    a.title = "A"
+    b = wb.create_sheet("B")
+    for ws, base in ((a, 0), (b, 100)):
+        for col, name in enumerate(["Facture", "Facturé", "Payé", "Echéance", "Mode", "Reste"], 1):
+            ws.cell(row=1, column=col, value=name)
+        for r in range(2, 16):
+            ws.cell(row=r, column=1, value=f"F-{base + r:04d}")
+            ws.cell(row=r, column=2, value=1000.0 + 10 * r)
+            ws.cell(row=r, column=3, value=500.0 + r)
+            ws.cell(row=r, column=4, value=f"{r:02d}/05/2026")
+            ws.cell(row=r, column=5, value="Virement" if r % 2 else "Cheque")
+            ws.cell(row=r, column=6, value=f"=B{r}-C{r}")
+    a["C5"] = 2000.0  # payé au-dessus du facturé
+    a["D6"] = "31/04/2026"  # 31 avril : n'existe pas (colonne sans « date » dans son nom)
+    a["E7"] = "Cheque "  # espace en trop à la fin
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_amount_order_impossible_text_date_and_trailing_space():
+    data = invoices()
+    context = audit.workbook_context(data, [{"name": "A"}, {"name": "B"}], 1000, 60)
+    sheet = _scan(data, "A")
+    result = audit.audit_sheet(sheet, sheet.guess, context)
+    found = {(f["kind"], f["excel_row"], f["column"]): f for f in result["findings"]}
+    over = found[("montant_superieur", 5, "Payé")]
+    assert over["pair"] == ["Payé", "Facturé"] and "l'ordre habituel n'est pas respecté" in over["reason"]
+    assert ("date_impossible", 6, "Echéance") in found
+    variant = found[("variante_ecriture", 7, "Mode")]
+    assert variant["value"] == "Cheque " and "espaces en trop" in variant["reason"]
+    assert result["learned"]["order_pairs"] >= 1
+    # Formules (Reste) : jamais dans un ordre de montants ; une seule feuille : trop peu de lignes (14 < 20).
+    assert not [f for f in result["findings"] if f["kind"] == "montant_superieur" and "Reste" in f["pair"]]
+    alone = {f["kind"] for f in audit.audit_sheet(sheet, sheet.guess)["findings"]}
+    assert "montant_superieur" not in alone and "date_impossible" in alone
+
+
+def test_impossible_text_date_is_certain_and_formula_column_has_no_outliers(client):
+    from app.services import excel_audit_service as xl
+
+    item = {"kind": "date_impossible", "row": 4, "column": "Echéance", "excel_column": "D", "excel_row": 6,
+            "value": "31/04/2026", "reason": "cette date n'existe pas"}
+    import pandas as pd
+
+    (card, _summary) = xl.detect({"excel_audit": {"findings": [item], "learned": {}}}, pd.DataFrame({"Echéance": ["x"] * 6}))
+    assert card.category == "impossible_date" and card.severity == "error" and "Erreur certaine" in card.explanation
+    assert xl.outlier_excluded({"excel_audit": {"formula_columns": ["Reste"], "uncached": {}}}) == ["Reste"]
+
+
+def test_formula_with_saved_result_counts_as_filled():
+    from app.services import excel_values_service as ev
+
+    # DJF : formule (avec résultat) quand TAUX est rempli, case vide sinon.
+    n = 30
+    cells_t = [(p, p + 2, "number", 1.5, False) for p in range(n) if p % 3]
+    cells_d = [(p, p + 2, "number", 10.0, True) for p in range(n) if p % 3]
+    d = {"sheet": "S", "positions": [(p, p + 2, 3, 0) for p in range(n)],
+         "columns": {"taux": {"name": "TAUX", "index": 1, "cells": cells_t, "formulas": []},
+                     "djf": {"name": "DJF", "index": 2, "cells": cells_d, "formulas": [c[0] for c in cells_d]}}}
+    label, hold, hold_empty, rest, rest_filled = ev._conditions([d], "djf", "taux")
+    assert label == "vide" and hold == hold_empty == 10 and rest == rest_filled == 20
