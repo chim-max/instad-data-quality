@@ -17,6 +17,7 @@ import {
   type SheetInspection,
   type Workbook,
 } from "@/lib/api";
+import { formatExcelDate } from "@/lib/format";
 
 // Même limite que le serveur (MAX_UPLOAD_MB, 50 Mo par défaut) : refus immédiat côté navigateur.
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -37,17 +38,10 @@ type Phase = "idle" | "inspect" | "upload" | "analyse" | "workbook" | "redirect"
 const MAX_SHEETS = 20;
 const FINISHED = new Set(["analysée", "non analysée", "échec"]);
 
-const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?$/;
-
 /** Texte d'une cellule de l'aperçu brut ; Excel : dates ISO affichées jj/mm/aaaa (heure si non nulle). */
 function cellText(value: string | number | boolean | null | undefined, excelDates = false): string {
   if (value == null) return "";
-  const text = String(value);
-  const m = excelDates ? ISO_DATE.exec(text) : null;
-  if (!m) return text;
-  const [, y, mo, d, h, mi] = m;
-  const time = h && (h !== "00" || mi !== "00") ? ` ${h}:${mi}` : "";
-  return `${d}/${mo}/${y}${time}`;
+  return excelDates ? formatExcelDate(String(value)) : String(value);
 }
 
 /** Noms de colonnes d'une ligne de l'aperçu (cellules non vides). */
@@ -436,6 +430,8 @@ export default function NouvelleAnalysePage() {
           </label>
         )}
 
+        {/* Pendant l'envoi et l'analyse, pas de second dépôt possible : zone masquée. */}
+        {busy && phase !== "inspect" ? null : (
         <label
           className={`flex flex-col items-center justify-between gap-4 rounded-card border-2 border-dashed p-6 transition-colors duration-150 sm:flex-row ${
             dragOver ? "border-cta bg-cta-soft" : "border-outline-variant bg-surface-low hover:border-primary"
@@ -474,6 +470,7 @@ export default function NouvelleAnalysePage() {
             }}
           />
         </label>
+        )}
 
         <InfoBlock>
           L’original n’est jamais modifié. Colonne identifiant et profil de règles sont détectés
@@ -489,9 +486,12 @@ export default function NouvelleAnalysePage() {
 
       {inspection && sheet && phase === "idle" ? (
         <section aria-labelledby="reading-title" className={`${cardClass} flex flex-col gap-4`}>
-          <h2 id="reading-title" className="text-headline text-primary">
-            Lecture du fichier
-          </h2>
+          <div className="flex flex-col gap-1">
+            <h2 id="reading-title" className="text-headline text-primary">
+              Étape 1 : lecture du fichier
+            </h2>
+            <p className="text-body-sm text-on-surface-variant">Lecture terminée. Aucune analyse n’a encore été faite.</p>
+          </div>
           {multi ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -503,7 +503,7 @@ export default function NouvelleAnalysePage() {
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" className={btnPrimary} disabled={!canLaunch} onClick={() => void confirmReading()}>
-                    Analyser
+                    Lancer l’analyse
                   </button>
                   <button
                     type="button"

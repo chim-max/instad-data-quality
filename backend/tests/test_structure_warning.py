@@ -66,3 +66,62 @@ def test_rules_of_assessment():
     auto = {"sheet_name": "recap", "sheet_mode": "auto", "sheets": sheets}
     assert assess_structure(auto, ["MOIS"])["doubtful"]
     assert not assess_structure({**auto, "sheet_mode": "choisie"}, ["MOIS"])["doubtful"]
+
+
+# ---------------------------------------------------------------- colonnes sans nom presque vides
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+ROWS = 20
+
+
+def _sheet(ws, named: int, unnamed: int, filled: bool) -> None:
+    """`named` colonnes nommées, puis `unnamed` colonnes sans en-tête : remplies, ou une seule note."""
+    ws.append([f"Colonne {i + 1}" for i in range(named)] + [None] * unnamed)
+    for r in range(ROWS):
+        side = [f"valeur {r}-{j}" for j in range(unnamed)] if filled else [None] * unnamed
+        if not filled and r == 3:
+            side = ["note"] * unnamed  # une seule case saisie sur 20 (95 % vides)
+        ws.append([f"FOURNISSEUR {r}-{i}" for i in range(named)] + side)
+
+
+def _inspect(client, layout: dict[str, tuple[int, int, bool]]) -> dict[str, dict]:
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for name, (named, unnamed, filled) in layout.items():
+        _sheet(wb.create_sheet(name), named, unnamed, filled)
+    out = io.BytesIO()
+    wb.save(out)
+    res = client.post("/api/v1/analyses/inspect", files={"file": ("suivi.xlsx", io.BytesIO(out.getvalue()), XLSX)})
+    assert res.status_code == 200, res.text
+    return {s["name"]: s["structure_check"] for s in res.json()["sheets"]}
+
+
+def test_sparse_unnamed_columns_do_not_make_structure_doubtful(client):
+    checks = _inspect(
+        client,
+        {
+            "marges": (8, 3, False),  # 8 nommées + 3 colonnes de marge presque vides = correct
+            "notes": (6, 4, False),  # 40 % sans nom, mais presque vides : correct (douteux avant)
+            "trous": (2, 4, True),  # 4 colonnes sans nom remplies sur 6 : douteux
+        },
+    )
+    assert checks["marges"] == {"doubtful": False, "reasons": []}
+    assert checks["notes"] == {"doubtful": False, "reasons": []}
+    assert checks["trous"]["doubtful"] is True
+    assert "4 colonne(s) sur 6 sans nom" in checks["trous"]["reasons"][0]
+
+
+def test_formula_only_unnamed_column_counts_as_empty():
+    """Une colonne sans nom qui ne porte que des formules (résultat en cache) est une marge."""
+    from app.services.structure_service import _Row, build_table
+
+    header = _Row(1, ["Fournisseur", "Montant", None], [False, False, False])
+    data = [_Row(r, [f"F{r}", 100 + r, 100 + r], [False, False, True]) for r in range(2, 2 + ROWS)]
+    guess = build_table([header, *data], 0, "haute")
+    assert guess.unnamed_columns == ["Sans en-tête (C)"]
+    assert guess.sparse_columns == ["Sans en-tête (C)"]
+    structure = {"header_confidence": "haute", "header_mode": "détectée", "unnamed_columns": guess.unnamed_columns}
+    assert assess_structure(structure, guess.columns)["doubtful"]  # 1 sur 3 = 33 % sans l'exclusion
+    assert not assess_structure({**structure, "sparse_columns": guess.sparse_columns}, guess.columns)["doubtful"]

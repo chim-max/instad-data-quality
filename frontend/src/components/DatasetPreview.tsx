@@ -17,6 +17,7 @@ import {
   statusOf,
 } from "@/lib/caseStatus";
 import { EMPTY_VALUE_MESSAGE, VALUE_CATEGORIES, correctedValueError, isObviousCategory } from "@/lib/decisionKinds";
+import { formatExcelDate } from "@/lib/format";
 import {
   Anomaly,
   DatasetRow,
@@ -219,6 +220,7 @@ export function DatasetPreview({
   onChanged,
   onOpenInList,
   remaining = null,
+  excelDates = false,
 }: {
   analysisId: string;
   columns: string[];
@@ -238,6 +240,8 @@ export function DatasetPreview({
    * Le fichier corrigé n'est proposé que lorsqu'il n'en reste plus aucun.
    */
   remaining?: number | null;
+  /** Fichier Excel : vraies dates affichées jj/mm/aaaa (les champs de saisie gardent la valeur). */
+  excelDates?: boolean;
 }) {
   const [selected, setSelected] = useState("");
   const [onlyAffected, setOnlyAffected] = useState(false);
@@ -633,13 +637,18 @@ export function DatasetPreview({
   }
 
   /** Titre « ligne N · colonne = valeur » de la fenêtre pour une ligne. */
+  /** Valeur affichée d'une cellule (Excel : vraies dates en jj/mm/aaaa). */
+  function shown(value: unknown): string {
+    return excelDates ? formatExcelDate(String(value), true) : String(value);
+  }
+
   function rowLabel(idx: number): string {
     const mark = marks.get(idx);
     const row = rows.find((r) => r.row_index === idx);
     const col = mark ? pendingOf(mark).find((a) => a.column_name)?.column_name : undefined;
     if (!col || !row) return `ligne ${idx + 1}`;
     const value = row.values[col];
-    return `ligne ${idx + 1} · ${col} = ${value == null ? "manquant" : String(value)}`;
+    return `ligne ${idx + 1} · ${col} = ${value == null ? "manquant" : shown(value)}`;
   }
 
   /** Erreurs certaines encore ouvertes des cas d'une ligne (confirmer sans changement). */
@@ -1285,7 +1294,7 @@ export function DatasetPreview({
                             {value == null ? (
                               <span className="font-mono text-mono-sm text-danger">manquant</span>
                             ) : (
-                              String(value)
+                              shown(value)
                             )}
                             {kind === "value" ? (
                               <span className="inline-flex flex-col gap-0.5">

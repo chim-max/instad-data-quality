@@ -143,6 +143,9 @@ function AnalysisDetailView() {
   const [changes, setChanges] = useState<ChangesSummary | null>(null);
   const [resetting, setResetting] = useState(false);
 
+  // Incrémenté par « Réessayer » : relance tous les chargements de la page.
+  const [loadKey, setLoadKey] = useState(0);
+
   useEffect(() => {
     if (!id) return;
     getAnomalies(id)
@@ -158,7 +161,7 @@ function AnalysisDetailView() {
     getChanges(id)
       .then(setChanges)
       .catch(() => undefined);
-  }, [id]);
+  }, [id, loadKey]);
 
   /**
    * Recharge statuts, cas et nouvelles détections (compteurs, badges, couleurs, liste F)
@@ -250,15 +253,32 @@ function AnalysisDetailView() {
 
   useEffect(() => {
     if (!id) return;
-    Promise.all([getAnalysis(id), checkIntegrity(id)])
-      .then(([detail, integrity]) => {
-        setAnalysis(detail);
-        // Ne remplace pas la liste complète si elle est déjà arrivée.
-        setAnomalies((current) => (current.length > 0 ? current : capForList(detail.anomalies)));
-        setIntegrityOk(integrity.original_preserved);
-      })
-      .catch((err: Error) => setError(err.message));
-  }, [id]);
+    let cancelled = false;
+    function load(attempt: number) {
+      Promise.all([getAnalysis(id), checkIntegrity(id)])
+        .then(([detail, integrity]) => {
+          if (cancelled) return;
+          setError(null);
+          setAnalysis(detail);
+          // Ne remplace pas la liste complète si elle est déjà arrivée.
+          setAnomalies((current) => (current.length > 0 ? current : capForList(detail.anomalies)));
+          setIntegrityOk(integrity.original_preserved);
+        })
+        .catch((err: Error) => {
+          if (cancelled) return;
+          // Échec passager (service qui redémarre…) : deux nouvelles tentatives avant d'afficher l'erreur.
+          if (attempt < 2) {
+            setTimeout(() => load(attempt + 1), 1000 * (attempt + 1));
+            return;
+          }
+          setError(err.message);
+        });
+    }
+    load(0);
+    return () => {
+      cancelled = true;
+    };
+  }, [id, loadKey]);
 
   // Statut courant de chaque anomalie (liste complète rechargée après chaque décision).
   const statusById = useMemo(() => {
@@ -528,6 +548,18 @@ function AnalysisDetailView() {
     return (
       <AppShell title="Résultats de l’analyse">
         <ErrorBlock message={error} />
+        <div>
+          <button
+            type="button"
+            className={btnPrimary}
+            onClick={() => {
+              setError(null);
+              setLoadKey((k) => k + 1);
+            }}
+          >
+            Réessayer
+          </button>
+        </div>
       </AppShell>
     );
   }
@@ -853,6 +885,7 @@ function AnalysisDetailView() {
             onChanged={refreshAndNotify}
             onOpenInList={openInList}
             remaining={changes ? changes.remaining_total : null}
+            excelDates={analysis.source_format === "xlsx"}
           />
 
           {/* F. Liste anomalies */}

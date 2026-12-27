@@ -142,6 +142,8 @@ class TableGuess:
     formula_rows: int = 0
     total_rows: int = 0  # ligne TOTAL et lignes qui la suivent
     unnamed_columns: list[str] = field(default_factory=list)
+    # Colonnes sans nom presque vides (> 90 % de cases vides ou de formules seules) : marges, notes.
+    sparse_columns: list[str] = field(default_factory=list)
     dropped_columns: int = 0
 
 
@@ -240,6 +242,7 @@ def build_table(rows: list[_Row], header_pos: int, confidence: str) -> TableGues
     indices: list[int] = []
     names: list[str] = []
     unnamed: list[str] = []
+    sparse: list[str] = []
     dropped = 0
     for i in range(width):
         head = header.values[i] if i < len(header.values) else None
@@ -250,6 +253,14 @@ def build_table(rows: list[_Row], header_pos: int, confidence: str) -> TableGues
         if _is_empty(head):
             name = f"Sans en-tête ({_column_letter(i)})"
             unnamed.append(name)
+            # Une case ne compte que si elle porte une valeur saisie (une formule seule ne compte pas).
+            typed = sum(
+                1
+                for r in data_rows
+                if i < len(r.values) and not _is_empty(r.values[i]) and not (i < len(r.formulas) and r.formulas[i])
+            )
+            if data_rows and typed / len(data_rows) < 1 - SPARSE_EMPTY_SHARE:
+                sparse.append(name)
         else:
             name = head.strip() if isinstance(head, str) else str(head)
         indices.append(i)
@@ -276,6 +287,7 @@ def build_table(rows: list[_Row], header_pos: int, confidence: str) -> TableGues
         formula_rows=formula,
         total_rows=total,
         unnamed_columns=unnamed,
+        sparse_columns=sparse,
         dropped_columns=dropped,
     )
 
@@ -399,6 +411,7 @@ def _csv_raw_preview(source: Path | bytes) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------- avertissement
 
 UNNAMED_LIMIT = 0.30  # au-delà de 30 % de colonnes sans nom, la lecture est douteuse
+SPARSE_EMPTY_SHARE = 0.90  # colonne sans nom vide à plus de 90 % : marge ou note, pas un signe de mauvaise lecture
 
 
 def assess_structure(structure: dict[str, Any] | None, columns: list[str]) -> dict[str, Any]:
@@ -410,6 +423,8 @@ def assess_structure(structure: dict[str, Any] | None, columns: list[str]) -> di
     structure = structure or {}
     names = [str(c) for c in columns]
     unnamed = {n for n in names if n.startswith("Unnamed:")} | set(structure.get("unnamed_columns") or [])
+    # Colonnes sans nom presque vides (marges, notes) : non comptées. Absent (analyses antérieures) : rien d'exclu.
+    unnamed -= set(structure.get("sparse_columns") or [])
     unnamed &= set(names)
     if names and len(unnamed) / len(names) > UNNAMED_LIMIT:
         reasons.append(
@@ -450,6 +465,7 @@ def _sheet_check(name: str, guess: TableGuess) -> dict[str, Any]:
         "header_mode": "détectée",
         "header_confidence": guess.confidence,
         "unnamed_columns": guess.unnamed_columns,
+        "sparse_columns": guess.sparse_columns,
     }
     return assess_structure(structure, guess.columns)
 
@@ -612,6 +628,7 @@ class StructureService:
             "total_rows": guess.total_rows,
             "dropped_columns": guess.dropped_columns,
             "unnamed_columns": guess.unnamed_columns,
+            "sparse_columns": guess.sparse_columns,
             "rewritten": not is_default,
         }
 
@@ -654,5 +671,6 @@ class StructureService:
             "total_rows": guess.total_rows,
             "dropped_columns": guess.dropped_columns,
             "unnamed_columns": guess.unnamed_columns,
+            "sparse_columns": guess.sparse_columns,
             "rewritten": True,
         }
