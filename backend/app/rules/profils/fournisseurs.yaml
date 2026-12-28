@@ -1,0 +1,71 @@
+# Profil de règles métier « Finance — factures fournisseurs et créances »
+#
+# Format des règles « quand / alors » inspiré de : O. F. Martin et J.-F. Perrin, « A Generic business
+# rules validation system for ORACLE Applications », CERN, 1996-1997 (https://core.ac.uk/download/25210128.pdf) :
+# une règle = une condition sur la ligne + un contrôle, décrits en données et non en code. Idée seulement,
+# aucun code repris.
+#
+# Concepts : chaque concept a des synonymes ; une colonne correspond si elle contient tous les mots d'un
+# synonyme (sans accents, casse, pluriel ni mots vides), plus au plus 2 autres mots. Une colonne ne sert
+# qu'à un concept. Le profil s'active automatiquement si au moins `min_colonnes` concepts sont trouvés.
+# Une règle dont un concept manque est ignorée (« colonne(s) absente(s) »).
+#
+# severite : erreur_certaine (seulement si c'est certain) ou a_verifier (tout le reste).
+# dimension : validite (contrôle de valeur) ; sinon cohérence (part des lignes en défaut).
+# Ne jamais y coller de données — uniquement des règles.
+
+# Vocabulaire des créances (encaissé, reste à payer, montant TTC, date d'encaissement) : termes du métier,
+# présents aussi dans les noms de colonnes du classeur de contrôle (« holdout »).
+
+id: fournisseurs
+libelle: "Finance — factures fournisseurs et créances"
+description: "Suivi de factures (fournisseurs ou clients) : dates de facture, d'échéance, de paiement ; montants facturé, payé, écart."
+
+activation:
+  min_colonnes: 4
+  colonnes:
+    date_facture: ["date de facture", "date facture", "date de facturation", "date d'émission"]
+    date_echeance: ["date d'échéance", "échéance", "date limite de paiement"]
+    date_paiement: ["date de paiement", "date de règlement", "date d'encaissement", "payé le", "réglé le"]
+    montant_facture: ["montant facturé", "montant facture", "montant de la facture", "montant TTC", "montant dû"]
+    montant_paye: ["montant payé", "montant réglé", "montant encaissé", "encaissé"]
+    ecart: ["écart", "reste à payer", "solde restant", "reste dû", "impayé"]
+
+regles_concepts:
+  - id: echeance_avant_facture
+    libelle: "Échéance avant la facture"
+    alors: {concept: date_echeance, pas_avant: date_facture}
+    severite: a_verifier
+    message: "La date d'échéance est antérieure à la date de facture."
+
+  - id: paiement_avant_facture
+    libelle: "Paiement avant la facture"
+    alors: {concept: date_paiement, pas_avant: date_facture}
+    severite: a_verifier
+    message: "La date de paiement est antérieure à la date de facture."
+
+  - id: paye_au_dessus
+    libelle: "Montant payé supérieur au montant facturé"
+    alors: {concept: montant_paye, pas_au_dessus: montant_facture}
+    severite: a_verifier
+    message: "Le montant payé dépasse le montant facturé (trop-perçu ou erreur de saisie)."
+
+  - id: solde_sans_date
+    libelle: "Facture soldée sans date de paiement"
+    quand: {concept: montant_paye, egal: montant_facture}
+    alors: {concept: date_paiement, requis: true}
+    severite: a_verifier
+    message: "Le montant payé est égal au montant facturé mais la date de paiement est vide."
+
+  - id: impaye_avec_date
+    libelle: "Rien de payé mais une date de paiement"
+    quand: {concept: montant_paye, zero_ou_vide: true}
+    alors: {concept: date_paiement, vide: true}
+    severite: a_verifier
+    message: "Aucun montant payé mais une date de paiement est saisie."
+
+  - id: ecart_faux
+    libelle: "Écart différent de facturé − payé"
+    alors: {concept: ecart, egal_difference: [montant_facture, montant_paye]}
+    severite: a_verifier
+    message: "L'écart ne vaut pas montant facturé − montant payé (tolérance 0,01)."

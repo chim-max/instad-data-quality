@@ -32,7 +32,14 @@ class ScoringService:
         )
         # Excel : constats « à vérifier » de cohérence (formules, totaux, ordre des dates, vides conditionnels…).
         audit_penalty, audit_detail = xl.coherence_penalty(anomalies, profile.row_count, weights["coherence"])
-        if audit_penalty > 0:
+        prof = next((a for a in anomalies if a.category == "profile_summary"), None)
+        if prof is not None and (prof.extra or {}).get("scoring") == "lignes":
+            # Profil à concepts : part des lignes en défaut (règles du profil ∪ contrôles Excel), une ligne n'est
+            # comptée qu'une fois ; les règles de cohérence génériques gardent leurs 4 points.
+            coherence, coherence_note, coherence_active = self._score_coherence_rows(
+                anomalies, profile, weights["coherence"], prof
+            )
+        elif audit_penalty > 0:
             coherence = max(0.0, coherence - audit_penalty)
             coherence_active = True
         far_rows, far_detail = xl.plausibility_rows(anomalies)
@@ -178,6 +185,30 @@ class ScoringService:
         )
 
     @staticmethod
+    def _score_coherence_rows(
+        anomalies: list[DetectedAnomaly], profile: DatasetProfile, weight: float, prof: DetectedAnomaly
+    ) -> tuple[float, str, bool]:
+        from app.services import excel_audit_service as xl
+
+        summary = next((a for a in anomalies if a.category == "coherence_summary"), None)
+        count = int(((summary.extra or {}) if summary else {}).get("incoherence_count") or 0)
+        extra = prof.extra or {}
+        rows = {int(r) for r in extra.get("rule_rows") or []}
+        excel = next((a for a in anomalies if a.category == xl.SUMMARY_CATEGORY), None)
+        excel_extra = (excel.extra or {}) if excel is not None else {}
+        rows |= {int(r) for r in excel_extra.get("flagged_rows") or []}
+        outside = int(excel_extra.get("outside_findings") or 0)
+        share = min(1.0, (len(rows) + outside) / max(profile.row_count, 1))
+        score = max(0.0, weight - min(weight, count * 4.0) - weight * share)
+        label = extra.get("profile_label") or "profil"
+        return (
+            score,
+            f"20 points — {len(rows)} ligne(s) sur {profile.row_count} avec une règle du profil {label} ou un contrôle "
+            f"Excel à vérifier" + (f", {count} règle(s) de cohérence enfreinte(s)" if count else "") + ".",
+            True,
+        )
+
+    @staticmethod
     def _score_outliers(
         anomalies: list[DetectedAnomaly],
         profile: DatasetProfile,
@@ -255,6 +286,9 @@ class ScoringService:
         elif prof is not None and prof_rules == 0 and not domain_rules:
             profile_note = (f"Profil « {pextra.get('profile_label') or pextra.get('profile')} » : aucune de ses règles "
                             "ne s'applique aux colonnes de cette feuille")
+        if prof is None and any(a.category == xl.SUMMARY_CATEGORY for a in anomalies):
+            # Classeur Excel sans profil activé (ex. feuille de récapitulatif) : le dire, sans rien pénaliser.
+            out["profile_status"] = "Aucun profil métier reconnu dans cette feuille : aucune règle appliquée"
         if profile_note:
             out["profile_status"] = profile_note
         _, _, parts = ScoringService.validity_counts(anomalies)

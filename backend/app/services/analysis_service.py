@@ -268,7 +268,11 @@ class AnalysisService:
         detected.extend(self.yaml_rules.detect_all(df))
         detected.extend(self.profile_rules.detect_all(df, active))
         # Excel : formules, ligne TOTAL, récapitulatif, erreurs Excel (lus à l'import, sur l'original).
-        detected.extend(excel_audit.detect(structure, df))
+        # La règle d'un profil l'emporte sur le contrôle générique qui jugerait la même chose.
+        covered = excel_audit.covered_by_profile(detected)
+        detected.extend(excel_audit.detect(structure, df, covered))
+        detected = excel_audit.drop_covered_missing(detected, covered)
+        excel_audit.place_profile_cards(detected, structure)
         # Prefer YAML-guided columns for outliers when configured
         preferred = self.yaml_rules.preferred_iqr_columns()
         excluded = list(self.yaml_rules.excluded_columns()) + excel_audit.outlier_excluded(structure)
@@ -276,6 +280,7 @@ class AnalysisService:
         if preferred:
             numeric_hint = [c for c in preferred if c in df.columns and c not in excluded]
         detected.extend(self.outliers.detect_all(df, columns=numeric_hint, exclude=excluded))
+        detected = excel_audit.drop_covered_outliers(detected, covered)
         # Complétude : cellules vides légitimes du profil de règles (ex. notes) non comptées.
         score = self.profile_rules.score(self.scoring, profile, df, active, detected, extra_exempt=uncached)
         preview = self.profiling.preview(df)

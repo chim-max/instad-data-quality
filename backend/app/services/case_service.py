@@ -282,6 +282,8 @@ class CaseService:
         found += self.coherence.detect_all(view)
         found += self.yaml_rules.detect_all(view)
         found += self.profile_rules.detect_all(view, active)
+        # Cellules déjà jugées par une règle du profil (« vide attendu ») : pas de carte générique en plus.
+        found = excel_audit.drop_covered_missing(found, excel_audit.covered_by_profile(found))
         cards = {
             (det.category, det.column_name): det
             for det in found
@@ -291,6 +293,45 @@ class CaseService:
             _LIVE_CARDS_CACHE.pop(next(iter(_LIVE_CARDS_CACHE)))
         _LIVE_CARDS_CACHE[key] = cards
         return cards
+
+    def _open_rule_rows(
+        self,
+        analysis: Analysis,
+        extra: dict,
+        anomalies: list[Anomaly],
+        states: dict[str, AnomalyState],
+        deleted: set[int] | list[int],
+    ) -> list[int]:
+        """Lignes encore en défaut pour les règles du profil, en positions d'origine.
+
+        Recalculées sur la vue (renumérotée après suppression) ; une ligne dont la carte a été confirmée,
+        rejetée ou corrigée, ou toutes les lignes d'une règle dont la carte de colonne est close, ne comptent plus.
+        """
+        gone = set(int(i) for i in deleted)
+        total = len(self.working.effective(analysis)[0])
+        origin = [i for i in range(total) if i not in gone]
+        closed_rows: set[tuple[str, int]] = set()
+        closed_rules: set[str] = set()
+        for a in anomalies:
+            if a.category != "rule_violation" or not (a.method or "").startswith("profil_"):
+                continue
+            if states[a.id].status not in HUMAN_CLOSED and states[a.id].status not in RESOLVED:
+                continue
+            rid = str(_extra(a).get("rule_id"))
+            if a.row_index is None:
+                closed_rules.add(rid)
+            else:
+                closed_rows.add((rid, int(a.row_index)))
+        rows: set[int] = set()
+        for rule in extra.get("rules") or []:
+            rid = str(rule.get("id"))
+            if rule.get("skipped") or rule.get("kind") != "regle" or rid in closed_rules:
+                continue
+            for r in rule.get("rows") or []:
+                pos = origin[int(r)] if 0 <= int(r) < len(origin) else int(r)
+                if (rid, pos) not in closed_rows:
+                    rows.add(pos)
+        return sorted(rows)
 
     def states(self, analysis: Analysis, anomalies: list[Anomaly] | None = None) -> dict[str, AnomalyState]:
         """Statut courant de chaque anomalie (dernière décision active et non obsolète)."""
@@ -1083,6 +1124,8 @@ class CaseService:
                 det.extra["invalid_cells"] = max(
                     0, int(det.extra.get("invalid_cells") or 0) - human.get("invalid_domain", 0)
                 )
+            if det.category == "profile_summary" and det.extra.get("scoring") == "lignes":
+                det.extra["rule_rows"] = self._open_rule_rows(analysis, det.extra, anomalies, states, deleted)
             if det.category == "profile_summary":
                 det.extra["invalid_cells"] = max(
                     0, int(det.extra.get("invalid_cells") or 0) - human.get("profil:invalid_domain", 0)

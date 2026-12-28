@@ -439,7 +439,48 @@ def audit_sheet(scan: SheetScan, guess: TableGuess, context: dict[str, dict] | N
         "summary_sheet": bool(skipped is None and summary),
         "formula_columns": formula_columns,
         "skipped": skipped,
+        # Position dans le tableau → ligne Excel (séries [position, ligne, longueur]) ; colonne → lettre.
+        "row_runs": _row_runs([r.number for r in rows]),
+        "column_letters": {str(c): _column_letter(i) for c, i in zip(guess.columns, guess.column_indices)},
     }
+
+
+def _row_runs(numbers: list[int]) -> list[list[int]]:
+    runs: list[list[int]] = []
+    for pos, n in enumerate(numbers):
+        if runs and runs[-1][1] + runs[-1][2] == n and runs[-1][0] + runs[-1][2] == pos:
+            runs[-1][2] += 1
+        else:
+            runs.append([pos, n, 1])
+    return runs
+
+
+def excel_row_of(structure: dict[str, Any] | None, pos: int) -> int | None:
+    """Numéro de ligne Excel d'une position du tableau (None : CSV / SAV, ou analyse antérieure)."""
+    for start, number, length in (_audit(structure) or {}).get("row_runs") or []:
+        if start <= pos < start + length:
+            return number + pos - start
+    return None
+
+
+def place_profile_cards(anomalies: list[DetectedAnomaly], structure: dict[str, Any] | None) -> None:
+    """Cartes ligne d'un profil de règles : numérotation Excel, comme les autres cartes du contrôle Excel."""
+    audit = _audit(structure)
+    if audit is None or not audit.get("row_runs"):
+        return
+    letters = audit.get("column_letters") or {}
+    for a in anomalies:
+        if a.row_index is None or not (a.method or "").startswith("profil_"):
+            continue
+        row = excel_row_of(structure, int(a.row_index))
+        if row is None:
+            continue
+        a.extra = {**(a.extra or {}), "excel_row": row}
+        if letters.get(str(a.column_name)):
+            a.extra["excel_column"] = letters[str(a.column_name)]
+        prefix = f"Ligne {int(a.row_index) + 1} — "
+        if a.explanation.startswith(prefix):
+            a.explanation = f"Ligne Excel {row} — " + a.explanation[len(prefix):]
 
 
 def _audit_column(column: str, i: int, rows: list[_Row], summary: bool, own: str, add) -> bool:
@@ -577,11 +618,68 @@ def _explain(f: dict[str, Any]) -> str:
     return f"{_upper_first(where)}{col} : {label}{value} — {f.get('reason')}. À vérifier."
 
 
-def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedAnomaly]:
-    """Anomalies du contrôle Excel (rien pour CSV / SAV ou une analyse antérieure)."""
+def covered_by_profile(anomalies: list[DetectedAnomaly]) -> dict[str, Any] | None:
+    """Ce qu'un profil de règles juge déjà (cellules, paires de colonnes, colonnes « requis / vide »)."""
+    summary = next((a for a in anomalies if a.category == "profile_summary"), None)
+    return ((summary.extra or {}).get("covered") or None) if summary is not None else None
+
+
+def drop_covered_missing(anomalies: list[DetectedAnomaly], covered: dict[str, Any] | None) -> list[DetectedAnomaly]:
+    """Une cellule jugée par une règle du profil n'a pas de seconde carte « valeur manquante »."""
+    cells = {(int(x[0]), str(x[1])) for x in (covered or {}).get("cells") or []}
+    if not cells:
+        return anomalies
+    return [a for a in anomalies
+            if not (a.category == "missing" and a.row_index is not None and (int(a.row_index), str(a.column_name)) in cells)]
+
+
+def drop_covered_outliers(anomalies: list[DetectedAnomaly], covered: dict[str, Any] | None) -> list[DetectedAnomaly]:
+    """Une cellule jugée par une règle du profil n'a pas de seconde carte « valeur atypique » (IQR) ; la carte de
+    colonne IQR perd ces lignes. Isolation Forest (ligne entière) n'est pas touché."""
+    cells = {(int(x[0]), str(x[1])) for x in (covered or {}).get("cells") or []}
+    if not cells:
+        return anomalies
+    dropped: dict[str, set[int]] = {}
+    kept: list[DetectedAnomaly] = []
+    for a in anomalies:
+        if a.category == "outlier_iqr" and a.row_index is not None and (int(a.row_index), str(a.column_name)) in cells:
+            dropped.setdefault(str(a.column_name), set()).add(int(a.row_index))
+            continue
+        kept.append(a)
+    out: list[DetectedAnomaly] = []
+    for a in kept:
+        gone = dropped.get(str(a.column_name)) if a.category == "outlier_iqr" and a.row_index is None else None
+        if gone:
+            extra = dict(a.extra or {})
+            extra["invalid_count"] = max(0, int(extra.get("invalid_count") or 0) - len(gone))
+            for key in ("row_indices", "all_row_indices"):
+                if isinstance(extra.get(key), list):
+                    extra[key] = [r for r in extra[key] if r is None or int(r) not in gone]
+            if extra["invalid_count"] == 0:
+                continue  # plus rien d'atypique dans la colonne
+            a.extra = extra
+            a.explanation = f"{a.explanation} Dont {len(gone)} ligne(s) déjà signalée(s) par une règle du profil."
+        out.append(a)
+    return out
+
+
+def detect(structure: dict[str, Any] | None, df: pd.DataFrame, covered: dict[str, Any] | None = None) -> list[DetectedAnomaly]:
+    """Anomalies du contrôle Excel (rien pour CSV / SAV ou une analyse antérieure).
+
+    `covered` : ce qu'un profil de règles juge déjà (covered_by_profile) ; la règle du profil l'emporte :
+    pas de carte Excel sur la même cellule, ni d'ordre appris sur la même paire de colonnes, ni de vide
+    conditionnel appris sur une colonne qu'une règle « requis / vide » du profil juge."""
     audit = _audit(structure)
     if audit is None:
         return []
+    # Cellule jugée par le profil : seul un constat de même nature est retiré (une règle de valeur retire les
+    # constats de validité ; une règle de cohérence, ceux de cohérence et de plausibilité). Un « N/A » saisi
+    # dans une date garde sa carte « texte à la place d'une date ».
+    cells: dict[str, set[tuple[int, str]]] = {"validity": set(), "coherence": set()}
+    for x in (covered or {}).get("cells") or []:
+        cells[str(x[2]) if len(x) > 2 and str(x[2]) in cells else "coherence"].add((int(x[0]), str(x[1])))
+    pairs = {frozenset(p) for p in (covered or {}).get("pairs") or []}
+    targets = {str(t) for t in (covered or {}).get("targets") or []}
     results: list[DetectedAnomaly] = []
     items: list[tuple[str, int | None, str | None, list | None]] = []
     by_kind: Counter = Counter()
@@ -600,6 +698,13 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame) -> list[DetectedA
         ):
             continue  # groupe déjà signalé comme doublons exacts (toutes colonnes)
         column = f.get("column") if f.get("column") in {str(c) for c in df.columns} else None
+        if kind != "erreur_excel" and (
+            (pos is not None and dimension_of(kind) != "uniqueness"
+             and (int(pos), str(column)) in cells["validity" if dimension_of(kind) == "validity" else "coherence"])
+            or (kind in {"ordre_inhabituel", "montant_superieur"} and frozenset(f.get("pair") or []) in pairs)
+            or (kind in {"vide_inattendu", "rempli_inattendu"} and str(column) in targets)
+        ):
+            continue  # jugé par une règle du profil
         certain = kind in CERTAIN_KINDS
         by_kind[kind] += 1
         items.append((kind, pos, column, f.get("repeated_rows")))

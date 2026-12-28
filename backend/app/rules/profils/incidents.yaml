@@ -1,0 +1,89 @@
+# Profil de règles métier « Sécurité — suivi des incidents »
+#
+# Format des règles « quand / alors » inspiré de : O. F. Martin et J.-F. Perrin, « A Generic business
+# rules validation system for ORACLE Applications », CERN, 1996-1997 (https://core.ac.uk/download/25210128.pdf) :
+# une règle = une condition sur la ligne + un contrôle, décrits en données et non en code. Idée seulement,
+# aucun code repris.
+# Échelle CVSS : FIRST, CVSS v3.1 Specification, section 5 « Qualitative Severity Rating Scale »
+# (None 0.0, Low 0.1-3.9, Medium 4.0-6.9, High 7.0-8.9, Critical 9.0-10.0 ; identique en v4.0),
+# https://www.first.org/cvss/
+#
+# Concepts : chaque concept a des synonymes ; une colonne correspond si elle contient tous les mots d'un
+# synonyme (sans accents, casse, pluriel ni mots vides), plus au plus 2 autres mots. Une colonne ne sert
+# qu'à un concept. Le profil s'active automatiquement si au moins `min_colonnes` concepts sont trouvés.
+# Une règle dont un concept manque est ignorée (« colonne(s) absente(s) »).
+#
+# severite : erreur_certaine (seulement si c'est certain) ou a_verifier (tout le reste).
+# dimension : validite (contrôle de valeur) ; sinon cohérence (part des lignes en défaut).
+# Ne jamais y coller de données — uniquement des règles.
+
+id: incidents
+libelle: "Sécurité — suivi des incidents"
+description: "Registre d'incidents : détection, clôture, statut, gravité, score CVSS, adresse IP."
+
+activation:
+  min_colonnes: 4
+  colonnes:
+    date_detection: ["date de détection", "date détection", "détecté le", "date d'ouverture", "date de signalement"]
+    date_cloture: ["date de clôture", "date clôture", "clôturé le", "date de résolution", "résolu le", "date de fermeture"]
+    statut: ["statut", "état", "status"]
+    gravite: ["gravité", "sévérité", "severity", "niveau de gravité"]
+    cvss: ["score cvss", "cvss", "note cvss", "cvss score"]
+    ip: ["adresse ip source", "adresse ip", "ip source", "ip"]
+
+regles_concepts:
+  - id: cloture_avant_detection
+    libelle: "Clôture avant la détection"
+    alors: {concept: date_cloture, pas_avant: date_detection}
+    severite: a_verifier
+    message: "La date de clôture est antérieure à la date de détection."
+
+  - id: clos_sans_date
+    libelle: "Incident clos sans date de clôture"
+    quand: {concept: statut, dans: [clôturé, cloturé, clos, close, closed, résolu, resolu, resolved, fermé, terminé]}
+    alors: {concept: date_cloture, requis: true}
+    severite: a_verifier
+    message: "Le statut indique un incident clos mais la date de clôture est vide."
+
+  - id: ouvert_avec_date
+    libelle: "Incident ouvert avec une date de clôture"
+    quand: {concept: statut, dans: [ouvert, open, en cours, in progress, nouveau, new, en attente, pending]}
+    alors: {concept: date_cloture, vide: true}
+    severite: a_verifier
+    message: "Le statut indique un incident ouvert mais une date de clôture est saisie."
+
+  - id: cvss_hors_echelle
+    libelle: "Score CVSS hors de l'échelle 0,0 – 10,0"
+    dimension: validite
+    alors: {concept: cvss, entre: [0, 10]}
+    severite: erreur_certaine
+    message: "Un score CVSS est toujours compris entre 0,0 et 10,0."
+
+  - id: gravite_cvss
+    libelle: "Gravité différente du niveau CVSS"
+    alors:
+      concept: gravite
+      echelle_cvss: cvss
+      niveaux:
+        None: [aucune, aucun, none, nulle, nul]
+        Low: [faible, basse, bas, low]
+        Medium: [moyenne, moyen, medium, moderee, modere]
+        High: [haute, haut, elevee, eleve, high]
+        Critical: [critique, critical]
+    severite: a_verifier
+    message: "La gravité saisie ne correspond pas au niveau CVSS du score (échelle FIRST)."
+    explication: "Certaines équipes classent selon l'impact métier."
+
+  - id: ip_invalide
+    libelle: "Adresse IP invalide"
+    dimension: validite
+    alors: {concept: ip, ip: true}
+    severite: a_verifier
+    message: "Ce n'est pas une adresse IPv4 ou IPv6 valide."
+
+  # Délai de traitement maximal : désactivé, aucune politique de délai n'est fixée (on n'en invente pas).
+  - id: delai_traitement
+    libelle: "Délai de traitement dépassé"
+    delai: {jours: null}
+    alors: {concept: date_cloture, pas_avant: date_detection}
+    severite: a_verifier

@@ -1,0 +1,104 @@
+# Profil de règles métier « Sécurité — inventaire des vulnérabilités »
+#
+# Format des règles « quand / alors » inspiré de : O. F. Martin et J.-F. Perrin, « A Generic business
+# rules validation system for ORACLE Applications », CERN, 1996-1997 (https://core.ac.uk/download/25210128.pdf) :
+# une règle = une condition sur la ligne + un contrôle, décrits en données et non en code. Idée seulement,
+# aucun code repris.
+# Échelle CVSS : FIRST, CVSS v3.1 Specification, section 5 « Qualitative Severity Rating Scale »
+# (None 0.0, Low 0.1-3.9, Medium 4.0-6.9, High 7.0-8.9, Critical 9.0-10.0 ; identique en v4.0),
+# https://www.first.org/cvss/
+#
+# Concepts : chaque concept a des synonymes ; une colonne correspond si elle contient tous les mots d'un
+# synonyme (sans accents, casse, pluriel ni mots vides), plus au plus 2 autres mots. Une colonne ne sert
+# qu'à un concept. Le profil s'active automatiquement si au moins `min_colonnes` concepts sont trouvés.
+# Une règle dont un concept manque est ignorée (« colonne(s) absente(s) »).
+#
+# severite : erreur_certaine (seulement si c'est certain) ou a_verifier (tout le reste).
+# dimension : validite (contrôle de valeur) ; sinon cohérence (part des lignes en défaut).
+# Ne jamais y coller de données — uniquement des règles.
+
+id: vulnerabilites
+libelle: "Sécurité — inventaire des vulnérabilités"
+description: "Inventaire de vulnérabilités : CVE, score CVSS, criticité, correctif, dates de scan et de correctif."
+
+activation:
+  min_colonnes: 5
+  colonnes:
+    ip: ["adresse ip", "ip"]
+    date_scan: ["date de scan", "date du scan", "date dernier scan", "dernier scan", "date de détection"]
+    cve: ["cve", "identifiant cve", "référence cve"]
+    cvss: ["score cvss", "cvss", "note cvss", "cvss score"]
+    criticite: ["criticité", "gravité", "sévérité", "severity", "niveau de risque"]
+    correctif: ["correctif appliqué", "correctif", "patch appliqué", "patché", "corrigé"]
+    date_correctif: ["date du correctif", "date de correction", "date du patch", "date de remédiation"]
+
+regles_concepts:
+  - id: cve_format
+    libelle: "Identifiant CVE mal formé"
+    dimension: validite
+    alors: {concept: cve, motif: '^CVE-\d{4}-\d{4,}$'}
+    severite: erreur_certaine
+    message: "Un identifiant CVE a la forme CVE-AAAA-NNNN (4 chiffres ou plus après l'année)."
+
+  - id: cve_casse
+    libelle: "Identifiant CVE en minuscules"
+    dimension: validite
+    alors: {concept: cve, casse_motif: '^CVE-\d{4}-\d{4,}$'}
+    severite: a_verifier
+    message: "L'identifiant est correct mais pas écrit en majuscules (CVE-…)."
+
+  - id: cvss_hors_echelle
+    libelle: "Score CVSS hors de l'échelle 0,0 – 10,0"
+    dimension: validite
+    alors: {concept: cvss, entre: [0, 10]}
+    severite: erreur_certaine
+    message: "Un score CVSS est toujours compris entre 0,0 et 10,0."
+
+  - id: criticite_cvss
+    libelle: "Criticité différente du niveau CVSS"
+    alors:
+      concept: criticite
+      echelle_cvss: cvss
+      niveaux:
+        None: [aucune, aucun, none, nulle, nul]
+        Low: [faible, basse, bas, low]
+        Medium: [moyenne, moyen, medium, moderee, modere]
+        High: [haute, haut, elevee, eleve, high]
+        Critical: [critique, critical]
+    severite: a_verifier
+    message: "La criticité saisie ne correspond pas au niveau CVSS du score (échelle FIRST)."
+    explication: "Certaines équipes classent selon l'impact métier."
+
+  - id: corrige_sans_date
+    libelle: "Correctif appliqué sans date du correctif"
+    quand: {concept: correctif, dans: [oui, yes, o, y, vrai, true, appliqué, applique, fait]}
+    alors: {concept: date_correctif, requis: true}
+    severite: a_verifier
+    message: "Le correctif est indiqué comme appliqué mais sa date est vide."
+
+  - id: non_corrige_avec_date
+    libelle: "Correctif non appliqué avec une date du correctif"
+    quand: {concept: correctif, dans: [non, no, n, faux, false, à faire, a faire, en attente]}
+    alors: {concept: date_correctif, vide: true}
+    severite: a_verifier
+    message: "Le correctif est indiqué comme non appliqué mais une date du correctif est saisie."
+
+  - id: correctif_avant_scan
+    libelle: "Correctif daté avant le scan"
+    alors: {concept: date_correctif, pas_avant: date_scan}
+    severite: a_verifier
+    message: "La date du correctif est antérieure à la date de scan."
+
+  - id: ip_invalide
+    libelle: "Adresse IP invalide"
+    dimension: validite
+    alors: {concept: ip, ip: true}
+    severite: a_verifier
+    message: "Ce n'est pas une adresse IPv4 ou IPv6 valide."
+
+  # Délai de correction maximal : désactivé, aucune politique de délai n'est fixée (on n'en invente pas).
+  - id: delai_correction
+    libelle: "Délai de correction dépassé"
+    delai: {jours: null}
+    alors: {concept: date_correctif, pas_avant: date_scan}
+    severite: a_verifier

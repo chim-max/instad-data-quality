@@ -178,7 +178,7 @@ def test_other_files_are_unchanged(client, tmp_path):
     assert "profil" not in analysis["score"]["notes"]["completeness"]
     assert "profil" not in analysis["score"]["notes"]["validity"]
     profiles = client.get("/api/v1/analyses/rules-profiles").json()
-    assert [p["id"] for p in profiles] == ["cyber"]
+    assert [p["id"] for p in profiles] == ["cyber", "fournisseurs", "incidents", "vulnerabilites"]
 
 
 def test_correction_is_recounted_on_working_copy(client, tmp_path):

@@ -469,7 +469,7 @@ def test_no_coherence_check_at_all_says_not_evaluated(client):
     wb.save(out)
     notes = _upload(client, out.getvalue())["score"]["notes"]
     assert notes["level_coherence"] == "not_measured" and notes["verdict"] == "coherence_not_evaluated"
-    assert "profile_status" not in notes
+    assert notes["profile_status"] == "Aucun profil métier reconnu dans cette feuille : aucune règle appliquée"
 
 
 def test_csv_dimension_levels_without_excel_checks(client, sample_csv):
