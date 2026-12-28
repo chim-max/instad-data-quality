@@ -622,7 +622,9 @@ def _explain(f: dict[str, Any]) -> str:
         return f"Récapitulatif, {where}{col} : {f.get('formula')} — {f.get('reason')}. À vérifier."
     label = KIND_LABELS.get(kind, kind)
     value = f" ({f.get('value')})" if f.get("value") is not None else ""
-    return f"{_upper_first(where)}{col} : {label}{value} — {f.get('reason')}. À vérifier."
+    proposed = (f" Date proposée : {f['suggested_display']} ({f.get('suggestion_note')})."
+                if f.get("suggested_display") else "")
+    return f"{_upper_first(where)}{col} : {label}{value} — {f.get('reason')}.{proposed} À vérifier."
 
 
 def covered_by_profile(anomalies: list[DetectedAnomaly]) -> dict[str, Any] | None:
@@ -727,7 +729,8 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame, covered: dict[str
                 proposed_action="correct" if certain else "verify",
                 method=f"excel_{kind}",
                 extra={k: f[k] for k in ("excel_row", "excel_column", "formula", "expected", "reason", "sheet",
-                                         "missing_rows", "kind", "other_sheet", "group", "repeated_rows", "pair")
+                                         "missing_rows", "kind", "other_sheet", "group", "repeated_rows", "pair",
+                                         "suggested", "suggestion_note")
                        if f.get(k) is not None}
                 | {"outside_table": pos is None, "dimension": dimension_of(kind)}
                 | dict(zip(("check", "impact", "action"), KIND_TEXT.get(kind, ("", "", "")))),

@@ -16,6 +16,7 @@ from datetime import datetime
 import pandas as pd
 
 from app.services.anomaly_service import DetectedAnomaly
+from app.services.date_suggest_service import column_order, suggest_date
 
 # Balise ouvrante / fermante / auto-fermante (<b>, </p>, <br/>, <a href="...">) ou entité (&amp; &#39;).
 HTML_TAG = re.compile(r"<\s*/?\s*[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*)?/?\s*>")
@@ -236,10 +237,14 @@ class FormatService:
                     },
                 )
             )
+            order = column_order(raw[present & parsed.notna()].astype(str).head(500)) if unreadable.any() else "jour"
             for idx in raw.index[bad.to_numpy()][: self.max_detail]:
                 value = str(raw[idx])
+                suggestion = None
                 if unreadable[idx]:
                     problem, why = "illisible", "ce n’est pas une date valide (jour, mois ou format impossible)"
+                    # Date proposée seulement si elle se lit sans deviner (toujours à vérifier).
+                    suggestion = suggest_date(value, order, allow_future=bool(future_check and DUE_RE.search(name)))
                 elif too_old[idx]:
                     problem, why = "trop ancienne", f"année antérieure à {MIN_YEAR}"
                 else:
@@ -254,10 +259,20 @@ class FormatService:
                         column_name=name,
                         row_index=int(idx),
                         current_value=value,
-                        explanation=f"Ligne {int(idx) + 1} · « {name} » = {value} : date {problem} — {why}.",
+                        explanation=f"Ligne {int(idx) + 1} · « {name} » = {value} : date {problem} — {why}."
+                        + (
+                            f" Date proposée : {suggestion.display} ({suggestion.note}) — à vérifier."
+                            if suggestion
+                            else ""
+                        ),
                         proposed_action="correct" if certain else "verify",
                         method="date_parse",
-                        extra={"problem": problem},
+                        extra={"problem": problem}
+                        | (
+                            {"suggested": suggestion.iso, "suggestion_note": suggestion.note, "suggestion_to_verify": True}
+                            if suggestion
+                            else {}
+                        ),
                     )
                 )
         return results, checked, total

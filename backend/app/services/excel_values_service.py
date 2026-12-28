@@ -35,6 +35,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, time
 from typing import Any
 
+from app.services.date_suggest_service import column_order, suggest_date
 from app.services.format_service import DATE_KEYWORDS
 from app.services.structure_service import SheetScan, TableGuess, _is_empty
 
@@ -527,9 +528,12 @@ def _types(name, i, cells, pooled, dominant, add) -> None:
             add("nombre_en_texte", name, i, row, pos, value=value, reason="nombre saisi en texte, il ne se calcule pas")
         else:
             what = "d'un nombre" if dominant == "number" else "d'une date"
+            # Date mal écrite (« 12 mars 2025 », « 45728 ») : date proposée si elle se lit sans deviner.
+            hint = suggest_date(value, column_order(v for _, _, k, v, _ in pooled if k == "text")) if dominant == "date" else None
             add("texte_type", name, i, row, pos, value=value,
                 reason=f"texte à la place {what} (la colonne contient {round(100 * kinds[dominant] / total)} % "
-                + ("de nombres)" if dominant == "number" else "de dates)"))
+                + ("de nombres)" if dominant == "number" else "de dates)"),
+                **({"suggested": hint.iso, "suggestion_note": hint.note, "suggested_display": hint.display} if hint else {}))
 
 
 def _formats(name, i, cells, pooled, add) -> bool:

@@ -259,11 +259,15 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
 
     case "invalid_date": {
       const problem = extra.problem ? String(extra.problem) : "invalide";
+      const suggested = typeof extra.suggested === "string" ? extra.suggested : null;
+      const note = extra.suggestion_note ? ` (${String(extra.suggestion_note)})` : "";
       return {
         pourquoi: `À la ${L}, ${c} vaut « ${val} » : date ${problem}.`,
         methode: `Lecture de la date (format AAAA-MM-JJ puis JJ/MM/AAAA) ; refus des dates impossibles (31/02), antérieures à 1900 ou postérieures à aujourd’hui.`,
         impact: `Âges, durées et périodes de collecte calculés à partir de ${c} seront faux pour cet enregistrement.`,
-        action: `Saisir la date correcte d’après le questionnaire, ou rejeter si la valeur est vérifiée.`,
+        action: suggested
+          ? `Date proposée : ${suggested}${note}, pré-remplie dans la cellule — à vérifier : l’accepter, la remplacer, ou rejeter.`
+          : `Saisir la date correcte d’après le questionnaire, ou rejeter si la valeur est vérifiée.`,
       };
     }
 
