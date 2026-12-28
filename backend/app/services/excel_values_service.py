@@ -75,6 +75,27 @@ def norm(text: Any) -> str:
     return re.sub(r"\s+", " ", raw).strip().lower()
 
 
+def compact(text: Any) -> str:
+    """norm() sans espaces ni ponctuation : « N.Omar » = « N. Omar » = « N-Omar »."""
+    return re.sub(r"[^a-z0-9]", "", norm(text))
+
+
+# 9. Colonnes de montants (nom) : deux montants égaux ne sont pas un doublon. Un mot d'identifiant l'emporte.
+AMOUNT_NAME = re.compile(r"montant|solde|prix|total|r[ée]gl[ée]|pay[ée]|encaiss|\bttc\b|\bht\b|\btva\b|co[uû]t|"
+                         r"somme|reste|amount|balance|price|cost", re.IGNORECASE)
+ID_NAME = re.compile(r"n°|\bno\b|num[ée]ro|\bnum\b|\br[ée]f|r[ée]f[ée]rence|ticket|\bid\b|identifiant|code|matricule",
+                     re.IGNORECASE)
+
+# 16. Faute de frappe probable (seuils fixés avant toute mesure).
+TYPO_MIN_FILLED = 10  # cellules de texte remplies (toutes feuilles)
+TYPO_MAX_DISTINCT = 20  # valeurs distinctes au plus…
+TYPO_DISTINCT_SHARE = 0.30  # … et au plus 30 % des cellules remplies (colonne de catégories)
+TYPO_RARE_MAX = 2  # valeur rare : 2 fois au plus
+TYPO_MIN_LETTERS = 6
+TYPO_FREQUENT_MIN = 3  # valeur fréquente : 3 fois au moins…
+TYPO_RATIO = 3  # … et 3 fois plus que la valeur rare
+
+
 def _kind(value: Any) -> str:
     if _is_empty(value):
         return "empty"
@@ -197,6 +218,7 @@ def audit_values(own: dict[str, Any], others: list[dict[str, Any]], add, order: 
         _signs(name, i, cells, pooled, add)
         _unique(name, i, key, cells, pooled, own, others, order, add)
         _variants(name, i, key, own, others, add)
+        _typos(name, i, key, own, others, add)
         if dominant == "date":
             date_keys.append(key)
             far_columns += _far_dates(name, i, cells, add)
@@ -599,6 +621,9 @@ def _unique(name, i, key, cells, pooled, own, others, order, add) -> None:
     """9. Doublon dans une colonne presque unique (texte ou entiers), sans casse, espaces ni accents."""
     # Résultats de formules : calculés, pas des identifiants.
     pooled = [c for c in pooled if not c[4]]
+    numbers = sum(1 for c in pooled if c[2] == "number")
+    if numbers and numbers * 2 >= len(pooled) and AMOUNT_NAME.search(str(name)) and not ID_NAME.search(str(name)):
+        return  # colonne de montants (Montant TTC, Réglé, Solde…) : deux montants égaux ne sont pas un doublon
     if any(kind == "number" and not float(value).is_integer() for _, _, kind, value, _ in pooled):
         return  # montants : deux montants égaux ne sont pas un doublon
     if any(kind == "date" for _, _, kind, _, _ in pooled):
@@ -625,21 +650,71 @@ def _texts(d: dict[str, Any], key: str) -> list[tuple[int, int, str]]:
 
 
 def _variants(name, i, key, own, others, add) -> None:
-    """11. Variante d'écriture d'une valeur plus fréquente (espaces, casse, accents), sur le texte tel que saisi."""
+    """11. Variante d'écriture d'une valeur plus fréquente (espaces, casse, accents, ponctuation : « N.Omar » et
+    « N. Omar »), sur le texte tel que saisi."""
     raw = Counter(text for d in (own, *others) for _, _, text in _texts(d, key))
     groups: dict[str, Counter] = defaultdict(Counter)
     for text, n in raw.items():
-        groups[norm(text)][text] += n
+        if compact(text):
+            groups[compact(text)][text] += n
     for pos, row, value in _texts(own, key):
-        group = groups.get(norm(value))
+        group = groups.get(compact(value))
         if not group or len(group) < 2:
             continue
         best, best_n = group.most_common(1)[0]
         if best == value or group[value] >= best_n:
             continue
         spaces = " ; espaces en trop" if value.strip() != value or "  " in value else ""
+        if norm(value) != norm(best):
+            spaces += " ; espaces ou ponctuation à l'intérieur"
         add("variante_ecriture", name, i, row, pos, value=value,
             reason=f"variante d'écriture de « {best} » ({best_n} fois{spaces})")
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """Vrai si a et b diffèrent d'une seule opération : lettre ajoutée, retirée, remplacée, ou deux lettres
+    voisines échangées."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [k for k in range(len(a)) if a[k] != b[k]]
+        if len(diff) == 1:
+            return True
+        return len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    k = 0
+    while k < len(short) and short[k] == long_[k]:
+        k += 1
+    return short[k:] == long_[k + 1:]
+
+
+def _typos(name, i, key, own, others, add) -> None:
+    """16. Faute de frappe probable, dans une colonne de catégories (peu de valeurs distinctes) : valeur rare
+    (2 fois au plus, 6 lettres ou plus) à une lettre près d'une valeur fréquente (3 fois au moins et 3 fois plus).
+    Toujours « à vérifier » : deux noms réels peuvent ne différer que d'une lettre (Dupont / Dupond)."""
+    cells = [(d is own, pos, row, text) for d in (own, *others) for pos, row, text in _texts(d, key)]
+    keys = [norm(t) for *_, t in cells]
+    counts = Counter(k for k in keys if k)
+    filled = sum(counts.values())
+    if filled < TYPO_MIN_FILLED or len(counts) > TYPO_MAX_DISTINCT or len(counts) > TYPO_DISTINCT_SHARE * filled:
+        return
+    shown: dict[str, Counter] = defaultdict(Counter)
+    for k, (*_, t) in zip(keys, cells):
+        shown[k][t.strip()] += 1
+    frequent = [k for k, n in counts.items() if n >= TYPO_FREQUENT_MIN and not any(ch.isdigit() for ch in k)]
+    for (mine, pos, row, text), k in zip(cells, keys):
+        n = counts.get(k, 0)
+        if not mine or not k or n > TYPO_RARE_MAX or any(ch.isdigit() for ch in k):
+            continue
+        if sum(ch.isalpha() for ch in k) < TYPO_MIN_LETTERS:
+            continue
+        near = [f for f in frequent if counts[f] >= TYPO_RATIO * n and compact(f) != compact(k)
+                and _one_edit(compact(k), compact(f))]
+        if len(near) != 1:
+            continue  # aucune valeur proche, ou deux (ambigu)
+        best = near[0]
+        add("faute_probable", name, i, row, pos, value=text,
+            reason=f"ressemble à « {shown[best].most_common(1)[0][0]} » ({counts[best]} fois) à une lettre près")
 
 
 def _rows(own, others, order, add) -> None:
