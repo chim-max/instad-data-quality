@@ -10,14 +10,15 @@ import {
   createWorkbookWithProgress,
   getWorkbook,
   inspectFile,
-  listRulesProfiles,
   retryWorkbookSheet,
   type FileInspection,
-  type RulesProfileOption,
   type SheetInspection,
   type Workbook,
 } from "@/lib/api";
 import { formatExcelDate } from "@/lib/format";
+
+// Profil de règles métier : toujours détecté d'après les colonnes (paramètre serveur « auto »).
+const RULES_PROFILE = "auto";
 
 // Même limite que le serveur (MAX_UPLOAD_MB, 50 Mo par défaut) : refus immédiat côté navigateur.
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -109,10 +110,9 @@ export default function NouvelleAnalysePage() {
   const [uploaded, setUploaded] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-  // Profil de règles métier : « auto » = détecté d'après les colonnes du fichier.
-  const [rulesProfile, setRulesProfile] = useState("auto");
-  const [profiles, setProfiles] = useState<RulesProfileOption[]>([]);
   // Lecture du fichier (Excel ; CSV si demandé) : feuille et ligne d'en-tête confirmées avant l'analyse.
+  // CSV déposé : en attente le temps de choisir s'il faut vérifier sa ligne d'en-tête.
+  const [pendingCsv, setPendingCsv] = useState<File | null>(null);
   const [checkCsvReading, setCheckCsvReading] = useState(false);
   const [inspection, setInspection] = useState<FileInspection | null>(null);
   // Feuille affichée dans l'aperçu ; feuilles cochées et ligne d'en-tête saisie, par feuille.
@@ -132,12 +132,6 @@ export default function NouvelleAnalysePage() {
   useEffect(() => () => {
     if (timer.current) clearInterval(timer.current);
     if (poll.current) clearTimeout(poll.current);
-  }, []);
-
-  useEffect(() => {
-    listRulesProfiles()
-      .then(setProfiles)
-      .catch(() => setProfiles([])); // sans la liste, la détection automatique reste disponible
   }, []);
 
   const busy = phase !== "idle";
@@ -189,7 +183,7 @@ export default function NouvelleAnalysePage() {
     setHeaders((prev) => ({ ...prev, [keyOf(sheet)]: value }));
   }
 
-  /** Dépôt d'un fichier : Excel (et CSV si demandé) → lecture à confirmer ; sinon analyse immédiate. */
+  /** Dépôt d'un fichier : Excel → lecture à confirmer ; CSV → choix de vérifier l'en-tête ; SPSS → analyse. */
   async function acceptFile(next: File | null) {
     if (!next || busy) return;
     const name = next.name.toLowerCase();
@@ -204,26 +198,46 @@ export default function NouvelleAnalysePage() {
     setError(null);
     setFile(next);
     setInspection(null);
-    if (name.endsWith(".xlsx") || (name.endsWith(".csv") && checkCsvReading)) {
-      setPhase("inspect");
-      try {
-        const result = await inspectFile(next);
-        if (result.sheets.length === 0) throw new Error("Aucune feuille lisible dans ce fichier.");
-        setInspection(result);
-        setHeaders({});
-        setCustomize(false);
-        setPreviewOpen(false);
-        // Toutes les feuilles analysables sont cochées ; les feuilles vides ou sans tableau ne le sont pas.
-        setChecked(Object.fromEntries(result.sheets.map((s) => [keyOf(s), s.analysable !== false])));
-        chooseSheet(result.sheets.find((s) => s.recommended)?.name ?? result.sheets[0].name, result);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Lecture du fichier impossible.");
-      } finally {
-        setPhase("idle");
-      }
+    setPendingCsv(null);
+    if (name.endsWith(".csv")) {
+      setCheckCsvReading(false);
+      setPendingCsv(next);
+      return;
+    }
+    if (name.endsWith(".xlsx")) {
+      await inspectReading(next);
       return;
     }
     await startAnalysis(next);
+  }
+
+  /** CSV en attente : lecture à confirmer si la case est cochée, sinon analyse avec la ligne 1 pour en-tête. */
+  async function launchCsv() {
+    const next = pendingCsv;
+    if (!next || busy) return;
+    setPendingCsv(null);
+    if (checkCsvReading) await inspectReading(next);
+    else await startAnalysis(next);
+  }
+
+  /** Lecture de la structure (feuilles, ligne d'en-tête) avant l'analyse. */
+  async function inspectReading(next: File) {
+    setPhase("inspect");
+    try {
+      const result = await inspectFile(next);
+      if (result.sheets.length === 0) throw new Error("Aucune feuille lisible dans ce fichier.");
+      setInspection(result);
+      setHeaders({});
+      setCustomize(false);
+      setPreviewOpen(false);
+      // Toutes les feuilles analysables sont cochées ; les feuilles vides ou sans tableau ne le sont pas.
+      setChecked(Object.fromEntries(result.sheets.map((s) => [keyOf(s), s.analysable !== false])));
+      chooseSheet(result.sheets.find((s) => s.recommended)?.name ?? result.sheets[0].name, result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lecture du fichier impossible.");
+    } finally {
+      setPhase("idle");
+    }
   }
 
   /**
@@ -271,7 +285,7 @@ export default function NouvelleAnalysePage() {
     setPhase("upload");
     startTimer();
     try {
-      const created = await createWorkbookWithProgress(next, sheets, setUploaded, () => setPhase("analyse"), rulesProfile);
+      const created = await createWorkbookWithProgress(next, sheets, setUploaded, () => setPhase("analyse"), RULES_PROFILE);
       setPhase("workbook");
       pollFailures.current = 0;
       void follow(created.workbook_id, sheets.map((s) => s.name));
@@ -339,7 +353,7 @@ export default function NouvelleAnalysePage() {
     setPhase("upload");
     startTimer();
     try {
-      const result = await createAnalysisWithProgress(next, setUploaded, () => setPhase("analyse"), rulesProfile, reading);
+      const result = await createAnalysisWithProgress(next, setUploaded, () => setPhase("analyse"), RULES_PROFILE, reading);
       setPhase("redirect");
       // Fichier SPSS : on montre d'abord le dictionnaire conservé (libellés, codes).
       router.push(
@@ -395,40 +409,6 @@ export default function NouvelleAnalysePage() {
           ) : null}
         </div>
 
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
-          <label htmlFor="rules-profile" className="text-label text-on-surface">
-            Profil de règles métier
-          </label>
-          <select
-            id="rules-profile"
-            value={rulesProfile}
-            disabled={busy}
-            onChange={(e) => setRulesProfile(e.target.value)}
-            className="rounded-tile border border-outline-variant bg-surface px-3 py-2 text-body-sm text-on-surface"
-          >
-            <option value="auto">Automatique (d’après les colonnes du fichier)</option>
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-            <option value="aucun">Aucun profil</option>
-          </select>
-          <span className="text-body-sm text-on-surface-variant">À choisir avant le dépôt.</span>
-        </div>
-        {/* Sans objet pour un classeur Excel (toujours lu avant l'analyse). */}
-        {inspection?.format === "xlsx" ? null : (
-          <label className="flex items-center gap-2 text-body-sm text-on-surface">
-            <input
-              type="checkbox"
-              className="accent-[#0b2e6b]"
-              checked={checkCsvReading}
-              disabled={busy}
-              onChange={(e) => setCheckCsvReading(e.target.checked)}
-            />
-            CSV : vérifier la ligne d’en-tête avant l’analyse (sinon ligne 1).
-          </label>
-        )}
 
         {/* Pendant l'envoi et l'analyse, pas de second dépôt possible : zone masquée. */}
         {busy && phase !== "inspect" ? null : (
@@ -471,6 +451,23 @@ export default function NouvelleAnalysePage() {
           />
         </label>
         )}
+
+        {pendingCsv && !busy ? (
+          <div className="flex flex-col gap-3 rounded-tile border border-outline-variant bg-surface px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <label className="flex items-center gap-2 text-body-sm text-on-surface">
+              <input
+                type="checkbox"
+                className="accent-[#0b2e6b]"
+                checked={checkCsvReading}
+                onChange={(e) => setCheckCsvReading(e.target.checked)}
+              />
+              CSV : vérifier la ligne d’en-tête avant l’analyse (sinon ligne 1).
+            </label>
+            <button type="button" className={`${btnPrimary} shrink-0`} onClick={() => void launchCsv()}>
+              {checkCsvReading ? "Vérifier la lecture" : "Lancer l’analyse"}
+            </button>
+          </div>
+        ) : null}
 
         <InfoBlock>
           L’original n’est jamais modifié. Colonne identifiant et profil de règles sont détectés

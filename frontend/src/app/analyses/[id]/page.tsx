@@ -730,17 +730,20 @@ function AnalysisDetailView() {
                     : "Aucune détectée",
                 ],
                 [
-                  "Profil de règles",
+                  // Lecture seule : le profil est détecté d'après les colonnes, sans choix à l'import.
+                  "Profil appliqué",
                   analysis.rules_profile
-                    ? `${analysis.rules_profile.label} (${
-                        analysis.rules_profile.mode === "choisi" ? "choisi à l’import" : "détecté d’après les colonnes"
+                    ? `${analysis.rules_profile.label} (${analysis.rules_profile.matched_columns.length} colonne${
+                        analysis.rules_profile.matched_columns.length > 1 ? "s" : ""
+                      } reconnue${analysis.rules_profile.matched_columns.length > 1 ? "s" : ""}${
+                        analysis.rules_profile.profile_columns ? ` sur ${analysis.rules_profile.profile_columns}` : ""
                       })`
-                    : "Aucun",
+                    : "Aucun profil reconnu : seuls les contrôles généraux ont été appliqués",
                 ],
               ].map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1">
                   <dt className="text-label-sm uppercase text-on-surface-variant">{label}</dt>
-                  <dd className="break-all text-body font-medium tabular-nums text-on-surface">{value}</dd>
+                  <dd className="break-words text-body font-medium tabular-nums text-on-surface">{value}</dd>
                 </div>
               ))}
             </dl>
