@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, ScoreBadge, btnSecondary, cardClass, tdClass, thClass, type Tone } from "@/components/ui";
+import { Badge, ScoreBadge, btnPrimary, btnSecondary, cardClass, tdClass, thClass, type Tone } from "@/components/ui";
 import { getWorkbook, retryWorkbookSheet, type Workbook, type WorkbookSheet } from "@/lib/api";
+import { analysedSheets } from "@/lib/workbook";
 
 const STATUS_TONE: Record<string, Tone> = {
   analysée: "success",
@@ -85,8 +86,14 @@ export function WorkbookOverview({ workbookId, analysisId }: { workbookId: strin
     return error ? <p className="text-body-sm text-on-surface-variant">{error}</p> : null;
   }
 
-  const analysed = workbook.sheets.filter((s) => s.status === "analysée" && s.analysis_id);
+  const analysed = analysedSheets(workbook.sheets);
   const running = workbook.status !== "terminé";
+  const currentSheet = analysed.find((s) => s.analysis_id === analysisId);
+  // Autres feuilles qui ont des cas, du plus grand nombre au plus petit.
+  const withCases = analysed
+    .filter((s) => s.analysis_id !== analysisId && (s.pending_cases ?? 0) > 0)
+    .sort((a, b) => (b.pending_cases ?? 0) - (a.pending_cases ?? 0));
+  const currentEmpty = !running && currentSheet != null && currentSheet.pending_cases === 0;
 
   return (
     <section aria-labelledby="workbook-title" className={`${cardClass} flex flex-col gap-4`}>
@@ -116,6 +123,30 @@ export function WorkbookOverview({ workbookId, analysisId }: { workbookId: strin
         {workbook.original_filename} — chaque feuille est analysée séparément, avec son propre score et ses propres
         sections. Cliquez sur une feuille pour l’ouvrir.
       </p>
+
+      {!running && withCases.length > 0 ? (
+        <div
+          role={currentEmpty ? "alert" : undefined}
+          className={`flex flex-col gap-3 rounded-tile border p-4 ${
+            currentEmpty ? "border-danger bg-danger-container text-on-danger-container" : "border-outline-variant bg-surface-low"
+          }`}
+        >
+          <p className="text-body font-medium">
+            {currentEmpty
+              ? `La feuille « ${currentSheet?.name} » n’a aucun cas à traiter. Les anomalies détectées sont dans ${
+                  withCases.length > 1 ? "les feuilles suivantes" : "la feuille suivante"
+                } :`
+              : `Autres feuilles de ce classeur avec des cas à traiter :`}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {withCases.map((s) => (
+              <Link key={s.index} href={`/analyses/${s.analysis_id}`} className={currentEmpty ? btnPrimary : btnSecondary}>
+                {s.name} — {fmt(s.pending_cases)} cas →
+              </Link>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <div className="overflow-x-auto rounded-tile border border-outline-variant">
         <table className="w-full border-collapse text-left">
@@ -174,7 +205,11 @@ export function WorkbookOverview({ workbookId, analysisId }: { workbookId: strin
                   </td>
                   {/* Pas de chiffres ni de score tant que la feuille n'est pas analysée. */}
                   <td className={`${tdClass} text-right tabular-nums`}>{done ? fmt(s.rows) : "—"}</td>
-                  <td className={`${tdClass} text-right tabular-nums`}>{done ? fmt(s.pending_cases) : "—"}</td>
+                    <td
+                    className={`${tdClass} text-right tabular-nums ${done && (s.pending_cases ?? 0) > 0 ? "font-semibold text-danger" : ""}`}
+                  >
+                    {done ? fmt(s.pending_cases) : "—"}
+                  </td>
                   <td className={tdClass}>{done ? <ScoreBadge score={s.score} /> : "—"}</td>
                 </tr>
               );
@@ -219,6 +254,15 @@ export function WorkbookOverview({ workbookId, analysisId }: { workbookId: strin
                 }`}
               >
                 {s.name}
+                {s.pending_cases != null ? (
+                  <span
+                    className={`ml-2 rounded-full px-2 py-0.5 text-label-sm tabular-nums ${
+                      s.pending_cases > 0 ? "bg-danger-container text-on-danger-container" : "bg-surface-container"
+                    }`}
+                  >
+                    {fmt(s.pending_cases)} cas
+                  </span>
+                ) : null}
               </Link>
             );
           })}

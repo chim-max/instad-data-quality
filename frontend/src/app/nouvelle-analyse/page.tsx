@@ -16,6 +16,7 @@ import {
   type Workbook,
 } from "@/lib/api";
 import { formatExcelDate } from "@/lib/format";
+import { sheetToOpen } from "@/lib/workbook";
 
 // Profil de règles métier : toujours détecté d'après les colonnes (paramètre serveur « auto »).
 const RULES_PROFILE = "auto";
@@ -309,7 +310,16 @@ export default function NouvelleAnalysePage() {
         return;
       }
       stopTimer();
-      const first = mine.find((s) => s.status === "analysée" && s.analysis_id);
+      // Vue complète (avec les cas à traiter) pour ouvrir la feuille qui a le plus de cas.
+      let sheets = mine;
+      try {
+        const full = await getWorkbook(id);
+        setWorkbook(full);
+        sheets = full.sheets.filter((s) => names.includes(s.name));
+      } catch {
+        /* à défaut : la première feuille analysée */
+      }
+      const first = sheetToOpen(sheets);
       if (!first) {
         setError(
           `Aucune feuille n’a pu être analysée : ${mine.map((s) => `« ${s.name} » (${s.reason ?? s.status})`).join(", ")}.`,
@@ -380,7 +390,7 @@ export default function NouvelleAnalysePage() {
   const wbRunning = wbSheets.find((s) => s.status === "en cours");
   const wbRunningIndex = wbRunning ? wbSheets.indexOf(wbRunning) + 1 : null;
   const wbFinished = workbook?.status === "terminé" && wbSheets.length > 0 && wbDone === wbSheets.length;
-  const wbFirst = wbSheets.find((s) => s.status === "analysée" && s.analysis_id);
+  const wbFirst = sheetToOpen(wbSheets);
   const step3: StepState = phase === "redirect" ? "current" : "todo";
   const percent = Math.round(uploaded * 100);
 
