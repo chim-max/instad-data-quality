@@ -46,7 +46,7 @@ export function AppShell({
               <span className="inline-flex h-9 w-9 items-center justify-center rounded-tile bg-primary text-on-primary">
                 <Icon name="shield" />
               </span>
-              <span className="text-title leading-tight text-primary">Data Trust</span>
+              <span className="text-title leading-tight text-primary">Nadiif Data Trust</span>
             </Link>
             <span className="hidden items-center rounded-full border border-outline-variant bg-surface-container px-2.5 py-0.5 text-label-sm text-on-surface-variant sm:inline-flex">
               Prototype

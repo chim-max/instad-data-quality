@@ -14,7 +14,7 @@ const sourceCode = Source_Code_Pro({
 });
 
 export const metadata: Metadata = {
-  title: "Data Trust",
+  title: "Nadiif Data Trust",
   description:
     "Assistant intelligent d'appurement et de contrôle de la qualité des données — prototype local.",
 };
