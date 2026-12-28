@@ -173,7 +173,7 @@ def test_identifier_word_wins_over_amount_word():
 
 
 def test_one_edit_distance():
-    assert _one_edit(compact("SAHEL LOGISTIQE"), compact("SAHEL LOGISTIQUE"))  # lettre retirée
+    assert _one_edit(compact("FOURNISSEUR KAPA"), compact("FOURNISSEUR KAPPA"))  # lettre retirée
     assert _one_edit("dupont", "dupond") and _one_edit("abcdef", "abdcef")  # remplacée ; voisines échangées
     assert not _one_edit("martin", "marlon") and not _one_edit("abc", "abc")
 
@@ -183,11 +183,11 @@ def _typo_rows(values: list[str]) -> list[list]:
 
 
 def test_typo_found_in_a_category_column():
-    values = ["SAHEL LOGISTIQUE"] * 6 + ["DJIBOUTI TELECOM"] * 6 + ["SAHEL LOGISTIQE"]
+    values = ["FOURNISSEUR KAPPA"] * 6 + ["FOURNISSEUR DELTA"] * 6 + ["FOURNISSEUR KAPA"]
     found = _findings(["N° pièce", "Fournisseur", "Montant"], _typo_rows(values))
-    assert _kinds(found, "faute_probable") == [(14, "SAHEL LOGISTIQE")]
+    assert _kinds(found, "faute_probable") == [(14, "FOURNISSEUR KAPA")]
     card = next(f for f in found if f["kind"] == "faute_probable")
-    assert "« SAHEL LOGISTIQUE » (6 fois) à une lettre près" in card["reason"]
+    assert "« FOURNISSEUR KAPPA » (6 fois) à une lettre près" in card["reason"]
     assert audit.KIND_CATEGORY["faute_probable"] == audit.SPELLING_VARIANT
     assert "faute_probable" not in audit.CERTAIN_KINDS
 
@@ -197,12 +197,12 @@ def test_typo_found_in_a_category_column():
     [
         (["SERVEUR-01"] * 6 + ["SERVEUR-02"] * 6 + ["SERVEUR-03"], "chiffres"),
         (["ALPHA"] * 6 + ["DELTA"] * 6 + ["ALPHB"], "moins de 6 lettres"),
-        (["SAHEL LOGISTIQUE"] * 9 + ["DJIBOUTI TELECOM"] * 6 + ["SAHEL LOGISTIQE"] * 3, "pas rare (3 fois)"),
-        (["SAHEL LOGISTIQUE"] * 3 + ["DJIBOUTI TELECOM"] * 9 + ["SAHEL LOGISTIQE"] * 2, "moins de 3 fois plus"),
-        ([f"FOURNISSEUR {chr(65 + k)}X" for k in range(21)] + ["SAHEL LOGISTIQUE"] * 3 + ["SAHEL LOGISTIQE"],
+        (["FOURNISSEUR KAPPA"] * 9 + ["FOURNISSEUR DELTA"] * 6 + ["FOURNISSEUR KAPA"] * 3, "pas rare (3 fois)"),
+        (["FOURNISSEUR KAPPA"] * 3 + ["FOURNISSEUR DELTA"] * 9 + ["FOURNISSEUR KAPA"] * 2, "moins de 3 fois plus"),
+        ([f"FOURNISSEUR {chr(65 + k)}X" for k in range(21)] + ["FOURNISSEUR KAPPA"] * 3 + ["FOURNISSEUR KAPA"],
          "trop de valeurs distinctes"),
         (["MARTINE"] * 6 + ["MARTINS"] * 6 + ["MARTIN"], "proche de deux valeurs : ambigu"),
-        (["Sahel Logistique"] * 6 + ["DJIBOUTI TELECOM"] * 6 + ["SAHEL LOGISTIQUE"], "casse : variante, pas faute"),
+        (["Fournisseur Kappa"] * 6 + ["FOURNISSEUR DELTA"] * 6 + ["FOURNISSEUR KAPPA"], "casse : variante, pas faute"),
     ],
 )
 def test_typo_not_flagged(values, why):

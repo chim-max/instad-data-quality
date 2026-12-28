@@ -248,7 +248,7 @@ def two_months() -> bytes:
         for col, name in enumerate(["Fournisseur", "Facture", "Montant", "Adresse IP", "Date"], start=1):
             ws.cell(row=1, column=col, value=name)
         for r in range(2, 14):
-            ws.cell(row=r, column=1, value="SANTE PLUS" if r % 2 else "LABO ALPHA")
+            ws.cell(row=r, column=1, value="FOURNISSEUR SIGMA" if r % 2 else "FOURNISSEUR OMEGA")
             ws.cell(row=r, column=2, value=f"FAC-{base + r:04d}")
             ws.cell(row=r, column=3, value=100.25 + r)
             ws.cell(row=r, column=4, value=f"10.0.{month}.{r}")
@@ -257,7 +257,7 @@ def two_months() -> bytes:
     jan["C6"] = "1 245,50"  # nombre saisi en texte
     jan["C7"] = -50.0  # signe inattendu
     jan["D8"] = "10.0.300.1"  # adresse IPv4 impossible
-    jan["A9"] = "Sante Plus"  # variante d'écriture de « SANTE PLUS »
+    jan["A9"] = "Fournisseur Sigma"  # variante d'écriture de « FOURNISSEUR SIGMA »
     fev["B3"] = "fac-0003"  # même facture que jan B3, autre casse
     for col in range(1, 6):  # fev ligne 4 = copie de jan ligne 10
         fev.cell(row=4, column=col, value=jan.cell(row=10, column=col).value)
