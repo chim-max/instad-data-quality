@@ -24,10 +24,13 @@ description: "Registre d'incidents : détection, clôture, statut, gravité, sco
 activation:
   min_colonnes: 4
   colonnes:
-    date_detection: ["date de détection", "date détection", "détecté le", "date d'ouverture", "date de signalement"]
-    date_cloture: ["date de clôture", "date clôture", "clôturé le", "date de résolution", "résolu le", "date de fermeture"]
+    identifiant: ["n° ticket", "numéro de ticket", "id alerte", "n° alerte", "référence incident", "id incident",
+                  "n° incident"]
+    date_detection: ["date de détection", "date détection", "date d'ouverture", "date de signalement",
+                     "date de création", "date de l'alerte"]
+    date_cloture: ["date de clôture", "date clôture", "date de résolution", "date de fermeture"]
     statut: ["statut", "état", "status"]
-    gravite: ["gravité", "sévérité", "severity", "niveau de gravité"]
+    gravite: ["gravité", "sévérité", "severity", "niveau de gravité", "priorité", "criticité"]
     cvss: ["score cvss", "cvss", "note cvss", "cvss score"]
     ip: ["adresse ip source", "adresse ip", "ip source", "ip"]
 

@@ -25,11 +25,13 @@ activation:
   min_colonnes: 5
   colonnes:
     ip: ["adresse ip", "ip"]
-    date_scan: ["date de scan", "date du scan", "date dernier scan", "dernier scan", "date de détection"]
+    date_scan: ["date de scan", "date du scan", "date dernier scan", "dernier scan", "date de détection",
+                "date de découverte", "date d'identification"]
     cve: ["cve", "identifiant cve", "référence cve"]
     cvss: ["score cvss", "cvss", "note cvss", "cvss score"]
-    criticite: ["criticité", "gravité", "sévérité", "severity", "niveau de risque"]
-    correctif: ["correctif appliqué", "correctif", "patch appliqué", "patché", "corrigé"]
+    criticite: ["criticité", "gravité", "sévérité", "severity", "niveau de risque", "priorité"]
+    correctif: ["correctif appliqué", "correctif", "patch appliqué", "patché", "corrigé", "statut du correctif",
+                "remédiation"]
     date_correctif: ["date du correctif", "date de correction", "date du patch", "date de remédiation"]
 
 regles_concepts:

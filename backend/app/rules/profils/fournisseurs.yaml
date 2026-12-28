@@ -24,12 +24,17 @@ description: "Suivi de factures (fournisseurs ou clients) : dates de facture, d'
 activation:
   min_colonnes: 4
   colonnes:
-    date_facture: ["date de facture", "date facture", "date de facturation", "date d'émission"]
-    date_echeance: ["date d'échéance", "échéance", "date limite de paiement"]
-    date_paiement: ["date de paiement", "date de règlement", "date d'encaissement", "payé le", "réglé le"]
-    montant_facture: ["montant facturé", "montant facture", "montant de la facture", "montant TTC", "montant dû"]
-    montant_paye: ["montant payé", "montant réglé", "montant encaissé", "encaissé"]
-    ecart: ["écart", "reste à payer", "solde restant", "reste dû", "impayé"]
+    date_facture: ["date de facture", "date facture", "date de facturation", "date d'émission", "date de pièce",
+                   "date comptable", "date du document", "invoice date"]
+    date_echeance: ["date d'échéance", "échéance", "date limite de paiement", "due date"]
+    date_paiement: ["date de paiement", "date de règlement", "date d'encaissement", "date du virement", "payment date"]
+    montant_facture: ["montant facturé", "montant facture", "montant de la facture", "montant TTC", "montant dû",
+                      "montant de la pièce", "net à payer", "total TTC", "invoice amount"]
+    montant_paye: ["montant payé", "montant réglé", "montant encaissé", "encaissé", "réglé", "montant versé",
+                   "paid amount"]
+    ecart: ["écart", "reste à payer", "solde restant", "reste dû", "impayé", "solde", "solde dû", "reste à régler",
+            "restant dû", "balance due"]
+    statut: ["statut", "état", "statut de paiement", "status"]
 
 regles_concepts:
   - id: echeance_avant_facture
@@ -63,6 +68,29 @@ regles_concepts:
     alors: {concept: date_paiement, vide: true}
     severite: a_verifier
     message: "Aucun montant payé mais une date de paiement est saisie."
+
+  - id: soldee_non_payee
+    libelle: "Statut soldé mais montant payé différent du facturé"
+    quand: {concept: statut, dans: [soldée, soldé, soldee, solde, payée, payé, payee, paye, réglée, réglé, reglee, regle, paid]}
+    alors: {concept: montant_paye, egal: montant_facture}
+    severite: a_verifier
+    message: "Le statut indique une pièce soldée mais le montant payé n'est pas égal au montant facturé (tolérance 0,01)."
+    explication: "Un avoir ou un escompte peut expliquer un écart."
+
+  - id: ouverte_avec_paiement
+    libelle: "Statut ouvert mais un montant payé"
+    quand: {concept: statut, dans: [ouverte, ouvert, non payée, non payee, impayée, impayee, à payer, a payer, en attente, unpaid]}
+    alors: {concept: montant_paye, zero_ou_vide: true}
+    severite: a_verifier
+    message: "Le statut indique une pièce non réglée mais un montant payé est saisi."
+
+  - id: partielle_incoherente
+    libelle: "Statut partiel mais montant payé nul ou complet"
+    quand: {concept: statut, dans: [partielle, partiel, partiellement payée, partiellement payee, partially paid]}
+    alors: {concept: montant_paye, partiel_de: montant_facture}
+    severite: a_verifier
+    message: "Le statut indique un règlement partiel : le montant payé devrait être entre 0 et le montant facturé."
+    explication: "Un avoir ou un escompte peut expliquer un écart."
 
   - id: ecart_faux
     libelle: "Écart différent de facturé − payé"

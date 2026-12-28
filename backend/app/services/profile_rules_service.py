@@ -241,7 +241,8 @@ class ProfileRulesService:
     def _needed(rule: dict[str, Any]) -> list[str]:
         when, then = rule.get("quand") or {}, rule.get("alors") or {}
         names = [then.get("concept"), when.get("concept"), when.get("egal"), then.get("pas_avant"),
-                 then.get("pas_au_dessus"), then.get("echelle_cvss"), *(then.get("egal_difference") or [])]
+                 then.get("pas_au_dessus"), then.get("echelle_cvss"), *(then.get("egal_difference") or []),
+                 then.get("egal"), then.get("partiel_de")]
         return [str(n) for n in names if n]
 
     def _when(self, df: pd.DataFrame, when: dict[str, Any], cmap: dict[str, str]) -> pd.Series:
@@ -304,6 +305,21 @@ class ProfileRulesService:
             bad = pd.Series([x is not None and y is not None and x > y + TOLERANCE for x, y in zip(a, b)],
                             index=df.index) & cond
             result.pair = [target, other]
+        elif then.get("egal"):  # montant égal à un autre (tolérance) ; ligne ignorée si un montant manque
+            other = [_number(v) for v in df[cmap[str(then["egal"])]]]
+            values = [_number(v) for v in col]  # listes : pas de NaN (Series.map change None en NaN)
+            bad = pd.Series([x is not None and y is not None and abs(x - y) > TOLERANCE
+                             for x, y in zip(values, other)], index=df.index) & cond
+            result.pair = [target, cmap[str(then["egal"])]]
+        elif then.get("zero_ou_vide"):  # rien de payé : vide ou 0 ; texte non numérique ignoré
+            values = [_number(v) for v in col]
+            bad = pd.Series([x is not None and abs(x) > TOLERANCE for x in values], index=df.index) & cond
+        elif then.get("partiel_de"):  # 0 < montant < autre montant ; ligne ignorée si un montant manque
+            other = [_number(v) for v in df[cmap[str(then["partiel_de"])]]]
+            values = [_number(v) for v in col]
+            bad = pd.Series([x is not None and y is not None and not (TOLERANCE < x < y - TOLERANCE)
+                             for x, y in zip(values, other)], index=df.index) & cond
+            result.pair = [target, cmap[str(then["partiel_de"])]]
         elif then.get("egal_difference"):
             left, right = (df[cmap[str(n)]].map(_number) for n in then["egal_difference"])
             values = col.map(_number)
