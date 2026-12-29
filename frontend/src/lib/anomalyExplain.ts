@@ -81,7 +81,12 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
           pourquoi: `Sur ${L}, la variable ${c} n’a aucune valeur renseignée (${val}). Sans cette information, on ne peut pas produire un indicateur fiable pour cet enregistrement.`,
           methode: `Contrôle cellule par cellule : détection d’une cellule vide (NaN/null) dans ${c} à la ${L}.`,
           impact: `Cet enregistrement sera exclu ou mal compté dans tout calcul portant sur ${c} (taux, moyennes, tableaux croisés).`,
-          action: `Vérifier la source pour ${L} / ${c}. Si la non-réponse est légitime, documenter ; sinon saisir la valeur manquante après validation humaine.`,
+          action:
+            typeof extra.suggested === "string"
+              ? `Valeur proposée : « ${extra.suggested} »${
+                  extra.suggestion_note ? ` (${String(extra.suggestion_note)})` : ""
+                }, pré-remplie dans la cellule — à vérifier : l’accepter, la remplacer, ou rejeter.`
+              : `Vérifier la source pour ${L} / ${c}. Si la non-réponse est légitime, documenter ; sinon saisir la valeur manquante après validation humaine.`,
         };
       }
       return {
