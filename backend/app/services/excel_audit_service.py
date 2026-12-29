@@ -36,7 +36,9 @@ from typing import Any
 
 import pandas as pd
 
+from app.services import relations_service as relations
 from app.services.anomaly_service import DetectedAnomaly
+from app.services.suggestion_service import make_suggestion
 from app.services.structure_service import SheetScan, TableGuess, _column_letter, _is_empty, _Row
 
 MAX_FINDINGS = 300
@@ -503,19 +505,26 @@ def _audit_column(column: str, i: int, rows: list[_Row], summary: bool, own: str
     if len(forms) < MIN_FORMULAS or len(forms) / (len(forms) + len(typed)) < FORMULA_SHARE:
         return False
     cross = summary and sum(1 for _, r, _ in forms if sheets_referenced(r.text(i) or "", own)) >= SUMMARY_SHARE * len(forms)
+    reference, count = Counter(rel for _, _, rel in forms).most_common(1)[0]
+    clear = count >= 2 and count >= REFERENCE_SHARE * len(forms)
     for pos, r, value in typed:
         if cross:
             add("recap_saisi", column, i, r.number, pos, value=_show(value),
                 reason="nombre saisi à la main parmi des formules qui renvoient aux autres feuilles")
         else:
+            # Formule de la colonne à remettre (texte seulement, jamais évaluée) ; la valeur est calculée à part.
             add("nombre_saisi", column, i, r.number, pos, value=_show(value),
-                reason="il ne se met pas à jour quand les autres cellules changent")
-    reference, count = Counter(rel for _, _, rel in forms).most_common(1)[0]
-    if count >= 2 and count >= REFERENCE_SHARE * len(forms):
+                reason="il ne se met pas à jour quand les autres cellules changent",
+                **({"expected": formula_at(reference, r.number, i)} if clear else {}))
+    if clear:
         for pos, r, rel in forms:
             if rel != reference:
+                expected = formula_at(reference, r.number, i)
                 add("formule_differente", column, i, r.number, pos, value=_show(r.values[i]) if i < len(r.values) and not _is_empty(r.values[i]) else None,
-                    formula=r.text(i), expected=formula_at(reference, r.number, i), reason=f"{count} formule(s) sur {len(forms)} ont une autre forme")
+                    formula=r.text(i), expected=expected, reason=f"{count} formule(s) sur {len(forms)} ont une autre forme",
+                    suggestion=make_suggestion(
+                        expected, f"forme de {count} formule(s) sur {len(forms)} de la colonne ; à recopier dans Excel",
+                        "formule_attendue", applicable=False))
     if cross:
         # Deux lignes (ou plus) qui renvoient à la même feuille : toutes sont signalées (on ne sait pas laquelle est fausse).
         by_target: dict[str, list[tuple[int, _Row]]] = {}
@@ -531,6 +540,14 @@ def _audit_column(column: str, i: int, rows: list[_Row], summary: bool, own: str
                 add("recap_meme_feuille", column, i, r.number, pos, formula=r.text(i), sheet=target,
                     reason=f"la ligne Excel {others} renvoie aussi à la feuille « {target} »")
     return True
+
+
+def _full_range(letter: str, numbers: set[int]) -> str | None:
+    """« =SUM(E5:E40) » quand les lignes de données se suivent sans trou ; sinon None (plage incertaine)."""
+    lo, hi = min(numbers), max(numbers)
+    if hi - lo + 1 != len(numbers):
+        return None
+    return f"=SUM({letter}{lo}:{letter}{hi})"
 
 
 def _has_total(scan: SheetScan, guess: TableGuess) -> bool:
@@ -578,14 +595,30 @@ def _audit_total(scan: SheetScan, guess: TableGuess, add) -> None:
                 continue
             missing = sorted(numbers - covered)
             if covered and missing:
+                full = _full_range(letter, numbers)
+                single = re.fullmatch(rf"=\s*SUM\(\s*\$?{letter}\$?\d+\s*:\s*\$?{letter}\$?\d+\s*\)\s*", text, re.IGNORECASE)
                 add("somme_incomplete", column, i, total.number, None, formula=text,
                     missing_rows=missing[:20],
                     reason="la formule ne prend pas les lignes Excel " + ", ".join(str(n) for n in missing[:10])
-                    + (" …" if len(missing) > 10 else ""))
+                    + (" …" if len(missing) > 10 else ""),
+                    **({"suggestion": make_suggestion(
+                        full, f"toutes les lignes de données ({len(numbers)}, lignes Excel {min(numbers)} à "
+                        f"{max(numbers)}) ; SOMME dans Excel en français ; à recopier dans Excel",
+                        "plage_total", applicable=False)} if full and single else {}))
         elif _is_number(value):
             values = [r.values[i] for r in real if i < len(r.values) and _is_number(r.values[i])]
+            total_sum = _show(round(sum(values), 6))
+            full = _full_range(letter, numbers)
+            # Somme certaine seulement si chaque ligne a une valeur enregistrée (formule sans résultat : non).
+            certain = len(values) == len(numbers)
             add("total_saisi", column, i, total.number, None, value=_show(value),
-                reason=f"saisi à la main ; somme des lignes : {_show(round(sum(values), 6))}")
+                reason=f"saisi à la main ; somme des lignes : {total_sum}",
+                **({"suggestion": make_suggestion(
+                    full or total_sum,
+                    f"somme des {len(values)} lignes de données : {total_sum}"
+                    + (" ; formule à mettre pour qu'elle se mette à jour (SOMME en français)" if full else "")
+                    + " ; à recopier dans Excel",
+                    "plage_total" if full else "somme_lignes", applicable=False)} if certain else {}))
 
 
 # ---------------------------------------------------------------------------- anomalies et score
@@ -622,9 +655,7 @@ def _explain(f: dict[str, Any]) -> str:
         return f"Récapitulatif, {where}{col} : {f.get('formula')} — {f.get('reason')}. À vérifier."
     label = KIND_LABELS.get(kind, kind)
     value = f" ({f.get('value')})" if f.get("value") is not None else ""
-    proposed = (f" Date proposée : {f['suggested_display']} ({f.get('suggestion_note')})."
-                if f.get("suggested_display") else "")
-    return f"{_upper_first(where)}{col} : {label}{value} — {f.get('reason')}.{proposed} À vérifier."
+    return f"{_upper_first(where)}{col} : {label}{value} — {f.get('reason')}. À vérifier."
 
 
 def covered_by_profile(anomalies: list[DetectedAnomaly]) -> dict[str, Any] | None:
@@ -672,6 +703,37 @@ def drop_covered_outliers(anomalies: list[DetectedAnomaly], covered: dict[str, A
     return out
 
 
+def _typed_value_suggestion(df: pd.DataFrame, column: str, pos: int, typed: set[int], f: dict[str, Any],
+                            frames: dict[str, Any]) -> dict[str, Any] | None:
+    """Nombre saisi à la main dans une colonne de formules : valeur donnée par le calcul vrai sur toutes les autres
+    lignes (valeurs enregistrées par Excel, aucune formule évaluée). Valeur déjà juste : la formule à remettre."""
+    if "num" not in frames:
+        data = df.copy()
+        data.columns = [str(c) for c in data.columns]
+        frames["num"], frames["dates"] = relations.numeric_frame(data), relations.date_frame(data)
+    num, dates = frames["num"], frames["dates"]
+    expected = f.get("expected")
+    hit = None
+    if column in num.columns and pos in num.index:
+        key = (column, frozenset(typed))
+        if key not in frames:
+            frames[key] = relations.learn(column, num, dates, exclude=typed)
+        hit = relations.value_at(pos, column, frames[key], num, dates)
+    formula = f" ; formule de la colonne à remettre dans Excel : {expected}" if expected else ""
+    if hit:
+        shown, rel = hit
+        current = pd.to_numeric(pd.Series([df[column].iloc[pos] if column in df.columns else None]), errors="coerce")[0]
+        if pd.isna(current) or abs(float(current) - float(shown)) > 0.011:
+            return make_suggestion(
+                shown, f"« {column} » = {rel.label} sur les {rel.support} autres lignes (valeurs enregistrées par Excel)"
+                + formula, "valeur_calculee")
+    if expected and hit:
+        return make_suggestion(expected, "la valeur est juste mais saisie à la main ; remettre la formule de la "
+                               "colonne pour qu'elle se mette à jour ; à recopier dans Excel", "formule_attendue",
+                               applicable=False)
+    return None
+
+
 def detect(structure: dict[str, Any] | None, df: pd.DataFrame, covered: dict[str, Any] | None = None) -> list[DetectedAnomaly]:
     """Anomalies du contrôle Excel (rien pour CSV / SAV ou une analyse antérieure).
 
@@ -694,6 +756,12 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame, covered: dict[str
     by_kind: Counter = Counter()
     # Lignes déjà signalées comme doublons exacts (toutes colonnes) : pas de seconde carte « ligne répétée ».
     exact = set(df.index[df.duplicated(keep=False)].tolist()) if len(df) else set()
+    typed_rows: dict[str, set[int]] = {}
+    for f in audit.get("findings") or []:
+        # Lignes à ne pas apprendre : nombre saisi et formule différente (leur valeur enregistrée n'est pas sûre).
+        if f.get("kind") in {"nombre_saisi", "formule_differente"} and f.get("row") is not None:
+            typed_rows.setdefault(str(f.get("column")), set()).add(int(f["row"]))
+    frames: dict[str, Any] = {}
     for f in audit.get("findings") or []:
         kind = f.get("kind")
         category = KIND_CATEGORY.get(kind)
@@ -718,6 +786,11 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame, covered: dict[str
         by_kind[kind] += 1
         items.append((kind, pos, column, f.get("repeated_rows")))
         value = f.get("value") if f.get("value") is not None else f.get("formula")
+        suggestion = f.get("suggestion")
+        if kind == "nombre_saisi" and pos is not None and column is not None:
+            suggestion = _typed_value_suggestion(df, column, int(pos), typed_rows.get(column, set()), f, frames)
+        if suggestion:
+            f = {**f, "suggestion": suggestion}
         results.append(
             DetectedAnomaly(
                 category=category,
@@ -725,12 +798,14 @@ def detect(structure: dict[str, Any] | None, df: pd.DataFrame, covered: dict[str
                 column_name=column,
                 row_index=int(pos) if pos is not None else None,
                 current_value=str(value) if value is not None else None,
-                explanation=_explain(f),
+                explanation=_explain(f) + (
+                    f" Suggestion à vérifier : « {suggestion['value']} » ({suggestion['basis']})." if suggestion else ""
+                ),
                 proposed_action="correct" if certain else "verify",
                 method=f"excel_{kind}",
                 extra={k: f[k] for k in ("excel_row", "excel_column", "formula", "expected", "reason", "sheet",
                                          "missing_rows", "kind", "other_sheet", "group", "repeated_rows", "pair",
-                                         "suggested", "suggestion_note")
+                                         "suggestion")
                        if f.get(k) is not None}
                 | {"outside_table": pos is None, "dimension": dimension_of(kind)}
                 | dict(zip(("check", "impact", "action"), KIND_TEXT.get(kind, ("", "", "")))),

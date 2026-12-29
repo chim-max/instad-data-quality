@@ -1,6 +1,7 @@
 /** Argumentation personnalisée par anomalie (pas seulement par type). */
 
 import type { Anomaly } from "@/lib/api";
+import { suggestionOf } from "@/lib/suggestion";
 
 export type AnomalyBrief = {
   pourquoi: string;
@@ -81,12 +82,7 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
           pourquoi: `Sur ${L}, la variable ${c} n’a aucune valeur renseignée (${val}). Sans cette information, on ne peut pas produire un indicateur fiable pour cet enregistrement.`,
           methode: `Contrôle cellule par cellule : détection d’une cellule vide (NaN/null) dans ${c} à la ${L}.`,
           impact: `Cet enregistrement sera exclu ou mal compté dans tout calcul portant sur ${c} (taux, moyennes, tableaux croisés).`,
-          action:
-            typeof extra.suggested === "string"
-              ? `Valeur proposée : « ${extra.suggested} »${
-                  extra.suggestion_note ? ` (${String(extra.suggestion_note)})` : ""
-                }, pré-remplie dans la cellule — à vérifier : l’accepter, la remplacer, ou rejeter.`
-              : `Vérifier la source pour ${L} / ${c}. Si la non-réponse est légitime, documenter ; sinon saisir la valeur manquante après validation humaine.`,
+          action: `Vérifier la source pour ${L} / ${c}. Si la non-réponse est légitime, documenter ; sinon saisir la valeur manquante après validation humaine.`,
         };
       }
       return {
@@ -251,27 +247,26 @@ export function explainAnomaly(a: Anomaly): AnomalyBrief {
     }
 
     case "html_tags": {
-      const suggested = extra.suggested != null ? String(extra.suggested) : null;
+      const suggested = suggestionOf(a)?.value ?? null;
       return {
         pourquoi: `À la ${L}, ${c} contient du code HTML (« ${val} ») : reste d’une saisie web ou d’un copier-coller, pas une réponse de l’enquêté.`,
         methode: `Recherche de balises (<b>, </p>, <br/>…) et d’entités (&amp;, &#39;…) par expression régulière dans les cellules de texte.`,
         impact: `Les balises faussent les comptages de modalités et s’affichent telles quelles dans les tableaux publiés.`,
         action: suggested
-          ? `Remplacer par le texte nettoyé « ${suggested} » (proposé dans la cellule), ou rejeter si le HTML est voulu.`
+          ? `Suggestion à vérifier : « ${suggested} » (texte sans balises). La reprendre puis valider, ou rejeter si le HTML est voulu.`
           : `Retirer les balises de ${c} à la ${L}.`,
       };
     }
 
     case "invalid_date": {
       const problem = extra.problem ? String(extra.problem) : "invalide";
-      const suggested = typeof extra.suggested === "string" ? extra.suggested : null;
-      const note = extra.suggestion_note ? ` (${String(extra.suggestion_note)})` : "";
+      const suggestion = suggestionOf(a);
       return {
         pourquoi: `À la ${L}, ${c} vaut « ${val} » : date ${problem}.`,
         methode: `Lecture de la date (format AAAA-MM-JJ puis JJ/MM/AAAA) ; refus des dates impossibles (31/02), antérieures à 1900 ou postérieures à aujourd’hui.`,
         impact: `Âges, durées et périodes de collecte calculés à partir de ${c} seront faux pour cet enregistrement.`,
-        action: suggested
-          ? `Date proposée : ${suggested}${note}, pré-remplie dans la cellule — à vérifier : l’accepter, la remplacer, ou rejeter.`
+        action: suggestion
+          ? `Suggestion à vérifier : ${suggestion.value} (${suggestion.basis}). La reprendre puis valider, la remplacer, ou rejeter.`
           : `Saisir la date correcte d’après le questionnaire, ou rejeter si la valeur est vérifiée.`,
       };
     }

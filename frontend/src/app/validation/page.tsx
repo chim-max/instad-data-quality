@@ -36,6 +36,8 @@ import {
 } from "@/lib/api";
 import { explainAnomaly } from "@/lib/anomalyExplain";
 import { JustificationDialog } from "@/components/JustificationDialog";
+import { SuggestionBox } from "@/components/SuggestionBox";
+import { suggestionOf } from "@/lib/suggestion";
 import {
   STATUS_FILTERS,
   STATUS_LABEL,
@@ -504,7 +506,17 @@ function ValidationPageInner() {
                             <strong>Approuver</strong> retire les balises HTML de toutes les cellules de la colonne
                             {a.column_name ? ` « ${a.column_name} »` : ""} (copie de travail uniquement).
                           </p>
-                        ) : a.row_index == null && a.category !== "missing" ? null : (
+                        ) : null}
+                        {suggestionOf(a) ? (
+                          <div className="max-w-xl">
+                            <SuggestionBox
+                              suggestion={suggestionOf(a)!}
+                              onUse={a.row_index != null ? (value) => setCorrectedValue(value) : undefined}
+                            />
+                          </div>
+                        ) : null}
+                        {(a.row_index == null && a.category === "html_tags") ||
+                        (a.row_index == null && a.category !== "missing") ? null : (
                           <div className="max-w-xl">
                             <label className={fieldLabel}>Valeur corrigée (optionnel, si Approuver)</label>
                             <input

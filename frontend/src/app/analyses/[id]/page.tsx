@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { DatasetPreview } from "@/components/DatasetPreview";
 import { JustificationDialog } from "@/components/JustificationDialog";
+import { SuggestionBox } from "@/components/SuggestionBox";
 import { WorkbookOverview } from "@/components/WorkbookOverview";
 import { Icon } from "@/components/icons";
 import {
@@ -61,6 +62,7 @@ import {
   statusGroupOf,
 } from "@/lib/caseStatus";
 import { isJudgmentCategory } from "@/lib/decisionKinds";
+import { suggestionOf } from "@/lib/suggestion";
 import { notifyDecisionsChanged, useDecisionsSync } from "@/lib/decisionSync";
 import {
   actionLabel,
@@ -1188,6 +1190,24 @@ function AnalysisDetailView() {
                     </header>
 
                     <p className="text-body text-pretty text-on-surface">{plainExplanation(anomaly, outlierCtx)}</p>
+                    {(() => {
+                      const suggestion = suggestionOf(anomaly);
+                      if (!suggestion) return null;
+                      const pending = statusOf(anomaly) === "pending" || statusOf(anomaly) === "to_reevaluate";
+                      return (
+                        <SuggestionBox
+                          suggestion={suggestion}
+                          onUse={
+                            anomaly.row_index != null && pending
+                              ? (value) => {
+                                  if (validateId !== anomaly.id) openValidate(anomaly.id);
+                                  setCorrectedValue(value);
+                                }
+                              : undefined
+                          }
+                        />
+                      );
+                    })()}
                     {isOutlierCategory(anomaly.category) ? (
                       <details className="group rounded-tile border border-outline-variant bg-surface-low px-4 py-2 text-body-sm">
                         <summary className="cursor-pointer select-none text-label-sm text-on-surface-variant hover:text-primary">

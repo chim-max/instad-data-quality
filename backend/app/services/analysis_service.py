@@ -39,7 +39,6 @@ from app.services.correction_service import CorrectionService
 from app.services import excel_audit_service as excel_audit
 from app.services.file_service import FileService
 from app.services.format_service import FormatService
-from app.services.missing_suggest_service import add_missing_suggestions
 from app.services.outlier_service import OutlierService
 from app.services.profile_rules_service import SUMMARY_CATEGORY as PROFILE_SUMMARY, ProfileRulesService
 from app.services.profiling_service import ProfilingService
@@ -282,8 +281,6 @@ class AnalysisService:
             numeric_hint = [c for c in preferred if c in df.columns and c not in excluded]
         detected.extend(self.outliers.detect_all(df, columns=numeric_hint, exclude=excluded))
         detected = excel_audit.drop_covered_outliers(detected, covered)
-        # Valeur proposée pour une cellule vide quand les données donnent la réponse (calcul, suite, constante).
-        add_missing_suggestions(df, detected)
         # Complétude : cellules vides légitimes du profil de règles (ex. notes) non comptées.
         score = self.profile_rules.score(self.scoring, profile, df, active, detected, extra_exempt=uncached)
         preview = self.profiling.preview(df)

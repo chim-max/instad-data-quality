@@ -35,7 +35,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, time
 from typing import Any
 
-from app.services.date_suggest_service import column_order, suggest_date
+from app.services.date_suggest_service import suggest_date
+from app.services.suggestion_service import make_suggestion
 from app.services.format_service import DATE_KEYWORDS
 from app.services.structure_service import SheetScan, TableGuess, _is_empty
 
@@ -525,15 +526,39 @@ def _types(name, i, cells, pooled, dominant, add) -> None:
                 add("date_impossible", name, i, row, pos, value=value, reason="cette date n'existe pas (jour ou mois impossible)")
             continue
         if dominant == "number" and _NUMBER_TEXT.match(value):
-            add("nombre_en_texte", name, i, row, pos, value=value, reason="nombre saisi en texte, il ne se calcule pas")
+            number = _number_text_value(value)
+            add("nombre_en_texte", name, i, row, pos, value=value, reason="nombre saisi en texte, il ne se calcule pas",
+                **({"suggestion": make_suggestion(number, "même nombre, sans séparateurs de milliers ni unité",
+                                                  "nombre_texte")} if number else {}))
         else:
             what = "d'un nombre" if dominant == "number" else "d'une date"
-            # Date mal écrite (« 12 mars 2025 », « 45728 ») : date proposée si elle se lit sans deviner.
-            hint = suggest_date(value, column_order(v for _, _, k, v, _ in pooled if k == "text")) if dominant == "date" else None
+            # Date mal écrite (« 12 mars 2025 », « 45728 ») : date proposée si une seule lecture est possible.
+            hint = suggest_date(value) if dominant == "date" else None
             add("texte_type", name, i, row, pos, value=value,
                 reason=f"texte à la place {what} (la colonne contient {round(100 * kinds[dominant] / total)} % "
                 + ("de nombres)" if dominant == "number" else "de dates)"),
-                **({"suggested": hint.iso, "suggestion_note": hint.note, "suggested_display": hint.display} if hint else {}))
+                **({"suggestion": make_suggestion(hint.iso, hint.note, "lecture_date")} if hint else {}))
+
+
+def _number_text_value(text: str) -> str | None:
+    """« 1.250.000 », « 1 250 000 FDJ », « 1 245,50 » → nombre quand une seule lecture est possible : séparateur de
+    milliers espace (un groupe suffit) ou point (deux groupes au moins : « 1.250 » peut valoir 1,25 ou 1250, rien).
+    Décimales après une virgule."""
+    raw = re.sub(r"\s*(€|eur|fdj|\$)\s*$", "", text.strip(), flags=re.IGNORECASE)
+    sign = "-" if raw.startswith("-") else ""
+    raw = raw.lstrip("+-")
+    m = re.fullmatch(r"(\d{1,3})((?:[ \u00a0\u202f.]\d{3})+)(,\d+)?", raw)
+    if m:
+        sep = {c for c in m.group(2) if not c.isdigit()}
+        if len(sep) != 1 or (sep == {"."} and len(m.group(2)) < 8):
+            return None  # séparateurs mélangés, ou « 1.250 » (un seul groupe après un point)
+        return sign + m.group(1) + re.sub(r"\D", "", m.group(2)) + (("." + m.group(3)[1:]) if m.group(3) else "")
+    if re.fullmatch(r"[1-9]\d*|0", raw):  # « 0042 » : zéros en tête, peut-être un code : rien
+        return sign + raw
+    m = re.fullmatch(r"([1-9]\d*|0),(\d+)", raw)
+    if m and len(m.group(2)) != 3:  # « 12,5 » ; « 12,500 » peut valoir 12500 : rien
+        return f"{sign}{m.group(1)}.{m.group(2)}"
+    return None
 
 
 def _formats(name, i, cells, pooled, add) -> bool:
@@ -672,7 +697,9 @@ def _variants(name, i, key, own, others, add) -> None:
         if norm(value) != norm(best):
             spaces += " ; espaces ou ponctuation à l'intérieur"
         add("variante_ecriture", name, i, row, pos, value=value,
-            reason=f"variante d'écriture de « {best} » ({best_n} fois{spaces})")
+            reason=f"variante d'écriture de « {best} » ({best_n} fois{spaces})",
+            suggestion=make_suggestion(best, f"même valeur, écrite « {best} » {best_n} fois contre {group[value]} fois "
+                                             f"ainsi (espaces, casse, accents ou ponctuation)", "forme_majoritaire"))
 
 
 def _one_edit(a: str, b: str) -> bool:

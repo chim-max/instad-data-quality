@@ -77,8 +77,8 @@ def test_analysis_reports_id_column_and_format_anomalies(client, fmt_csv):
     # Une carte « colonne entière » par colonne touchée (HTML et dates).
     cards = {(a["category"], a["column_name"]) for a in anomalies if a["row_index"] is None}
     assert {("html_tags", "commentaire"), ("invalid_date", "date_enquete")} <= cards
-    assert html[2]["extra"]["suggested"] == "Vérifié"
-    assert html[4]["extra"]["suggested"] == "Dossier & suivi"
+    assert html[2]["extra"]["suggestion"]["value"] == "Vérifié"
+    assert html[4]["extra"]["suggestion"]["value"] == "Dossier & suivi"
     dates = {
         a["row_index"]: a["extra"]["problem"]
         for a in anomalies

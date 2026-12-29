@@ -16,7 +16,8 @@ from datetime import datetime
 import pandas as pd
 
 from app.services.anomaly_service import DetectedAnomaly
-from app.services.date_suggest_service import column_order, suggest_date
+from app.services.date_suggest_service import suggest_date
+from app.services.suggestion_service import make_suggestion
 
 # Balise ouvrante / fermante / auto-fermante (<b>, </p>, <br/>, <a href="...">) ou entité (&amp; &#39;).
 HTML_TAG = re.compile(r"<\s*/?\s*[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*)?/?\s*>")
@@ -155,7 +156,9 @@ class FormatService:
                         ),
                         proposed_action="correct",
                         method="html_regex",
-                        extra={"suggested": cleaned},
+                        extra={"suggestion": make_suggestion(cleaned, "texte sans les balises HTML", "texte_nettoye")}
+                        if cleaned
+                        else {},
                     )
                 )
         return results, checked, columns, total
@@ -237,14 +240,13 @@ class FormatService:
                     },
                 )
             )
-            order = column_order(raw[present & parsed.notna()].astype(str).head(500)) if unreadable.any() else "jour"
             for idx in raw.index[bad.to_numpy()][: self.max_detail]:
                 value = str(raw[idx])
                 suggestion = None
                 if unreadable[idx]:
                     problem, why = "illisible", "ce n’est pas une date valide (jour, mois ou format impossible)"
-                    # Date proposée seulement si elle se lit sans deviner (toujours à vérifier).
-                    suggestion = suggest_date(value, order, allow_future=bool(future_check and DUE_RE.search(name)))
+                    # Date proposée seulement si une seule lecture est possible (toujours à vérifier).
+                    suggestion = suggest_date(value, allow_future=bool(future_check and DUE_RE.search(name)))
                 elif too_old[idx]:
                     problem, why = "trop ancienne", f"année antérieure à {MIN_YEAR}"
                 else:
@@ -261,7 +263,7 @@ class FormatService:
                         current_value=value,
                         explanation=f"Ligne {int(idx) + 1} · « {name} » = {value} : date {problem} — {why}."
                         + (
-                            f" Date proposée : {suggestion.display} ({suggestion.note}) — à vérifier."
+                            f" Suggestion à vérifier : {suggestion.display} ({suggestion.note})."
                             if suggestion
                             else ""
                         ),
@@ -269,7 +271,7 @@ class FormatService:
                         method="date_parse",
                         extra={"problem": problem}
                         | (
-                            {"suggested": suggestion.iso, "suggestion_note": suggestion.note, "suggestion_to_verify": True}
+                            {"suggestion": make_suggestion(suggestion.iso, suggestion.note, "lecture_date")}
                             if suggestion
                             else {}
                         ),

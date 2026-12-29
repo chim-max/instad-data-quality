@@ -1,8 +1,8 @@
 """Date proposée pour une date mal écrite (« 12 mars 2025 », « 12//03/2025 », « 45728 »…).
 
-Une proposition n'est faite que si la date se lit sans deviner ; elle reste toujours « à vérifier » :
-l'agent humain l'accepte ou la remplace. Rien n'est proposé pour une date impossible (31/02), avant 1900,
-ou dans le futur (sauf colonne d'échéance) : toute valeur serait inventée.
+Une proposition n'est faite que si une seule lecture est possible ; elle reste toujours « à vérifier » :
+l'agent humain la reprend ou non. Rien n'est proposé pour une date impossible (31/02), avant 1900, dans le
+futur (sauf colonne d'échéance), avec jour et mois inversables (03/04/2025) ou une année sur 2 chiffres.
 
 Valeur proposée au format AAAA-MM-JJ (celui qu'attend la correction d'une date).
 """
@@ -13,7 +13,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any, Iterable
+from typing import Any
 
 MIN_YEAR = 1900
 # Numéro de jour Excel (jours depuis le 30/12/1899) : 20000 = 1954, 80000 = 2119.
@@ -35,7 +35,6 @@ MONTHS = {
     "decembre": 12, "dec": 12, "december": 12,
 }
 _TIME = re.compile(r"[\sT]+\d{1,2}[:h]\d{2}(:\d{2})?(\.\d+)?\s*$", re.IGNORECASE)
-_SLASHED = re.compile(r"^\s*(\d{1,2})\s*[/.\-]+\s*(\d{1,2})\s*[/.\-]+\s*\d{2,4}")
 
 
 @dataclass
@@ -57,32 +56,10 @@ def _plain(text: str) -> str:
     return raw.strip().lower()
 
 
-def column_order(values: Iterable[Any]) -> str:
-    """Convention d'une colonne pour « 03/04/2025 » : « jour » d'abord sauf si les dates sans doute
-    (premier nombre > 12 ou second > 12) sont en majorité mois d'abord."""
-    day_first = month_first = 0
-    for v in values:
-        m = _SLASHED.match(str(v))
-        if not m:
-            continue
-        a, b = int(m.group(1)), int(m.group(2))
-        if a > 12 >= b:
-            day_first += 1
-        elif b > 12 >= a:
-            month_first += 1
-    return "mois" if month_first > day_first else "jour"
-
-
 def _year(text: str, reasons: list[str]) -> int | None:
     if len(text) == 4:
         return int(text)
-    if len(text) == 2:
-        y = 2000 + int(text)
-        if y > date.today().year:
-            y -= 100
-        reasons.append(f"année sur 2 chiffres lue {y}")
-        return y
-    return None
+    return None  # année sur 2 chiffres : le siècle serait deviné
 
 
 def _make(y: int | None, m: int, d: int) -> date | None:
@@ -94,7 +71,7 @@ def _make(y: int | None, m: int, d: int) -> date | None:
         return None
 
 
-def _read(text: str, order: str, reasons: list[str]) -> date | None:
+def _read(text: str, reasons: list[str]) -> date | None:
     # Numéro de jour Excel (date copiée comme nombre).
     if re.fullmatch(r"\d{5}(\.0+)?", text):
         n = int(float(text))
@@ -104,13 +81,17 @@ def _read(text: str, order: str, reasons: list[str]) -> date | None:
         return None
     # 8 chiffres collés : AAAAMMJJ, sinon JJMMAAAA.
     if re.fullmatch(r"\d{8}", text):
-        got = _make(int(text[:4]), int(text[4:6]), int(text[6:]))
-        if got and got.year >= MIN_YEAR:
-            reasons.append("chiffres collés lus AAAAMMJJ")
-            return got
-        got = _make(int(text[4:]), int(text[2:4]), int(text[:2]))
-        if got:
-            reasons.append("chiffres collés lus JJMMAAAA")
+        # Une seule lecture possible parmi AAAAMMJJ, JJMMAAAA et MMJJAAAA, sinon rien.
+        readings = {
+            "AAAAMMJJ": _make(int(text[:4]), int(text[4:6]), int(text[6:])),
+            "JJMMAAAA": _make(int(text[4:]), int(text[2:4]), int(text[:2])),
+            "MMJJAAAA": _make(int(text[4:]), int(text[:2]), int(text[2:4])),
+        }
+        valid = {k: v for k, v in readings.items() if v and v.year >= MIN_YEAR}
+        if len(set(valid.values())) != 1:
+            return None
+        name, got = next(iter(valid.items()))
+        reasons.append(f"chiffres collés lus {name}")
         return got
 
     tokens = [t for t in re.split(r"[\s/.\-,]+", text) if t]
@@ -139,11 +120,7 @@ def _read(text: str, order: str, reasons: list[str]) -> date | None:
     x, y = int(a), int(b)
     year = _year(c, reasons)
     if x <= 12 and y <= 12 and x != y:
-        if order == "mois":
-            reasons.append("jour et mois inversables : lu mois d'abord, comme le reste de la colonne")
-            return _make(year, x, y)
-        reasons.append("jour et mois inversables : lu jour d'abord, comme le reste de la colonne")
-        return _make(year, y, x)
+        return None  # jour et mois inversables (03/04) : deux lectures possibles
     if x > 12 >= y:
         return _make(year, y, x)
     if y > 12 >= x:
@@ -152,7 +129,7 @@ def _read(text: str, order: str, reasons: list[str]) -> date | None:
     return _make(year, y, x)
 
 
-def suggest_date(value: Any, order: str = "jour", allow_future: bool = False) -> DateSuggestion | None:
+def suggest_date(value: Any, allow_future: bool = False) -> DateSuggestion | None:
     """Date proposée pour une valeur illisible, ou None si on ne peut pas la lire sans deviner."""
     if value is None:
         return None
@@ -173,7 +150,7 @@ def suggest_date(value: Any, order: str = "jour", allow_future: bool = False) ->
     if fixed != text:
         reasons.append("lettre O lue comme le chiffre 0")
         text = fixed
-    got = _read(text, order, reasons)
+    got = _read(text, reasons)
     if got is None or got.year < MIN_YEAR or (not allow_future and got > date.today()):
         return None
     iso = got.isoformat()

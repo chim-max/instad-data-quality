@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
+import { SuggestionBox } from "@/components/SuggestionBox";
 import { JustificationDialog } from "@/components/JustificationDialog";
 import { Badge, SectionCard, Spinner, categoryLabel, selectClass } from "@/components/ui";
 import { explainAnomaly, isOutlierCategory, outlierContext, plainExplanation } from "@/lib/anomalyExplain";
@@ -18,6 +19,7 @@ import {
 } from "@/lib/caseStatus";
 import { EMPTY_VALUE_MESSAGE, VALUE_CATEGORIES, correctedValueError, isObviousCategory } from "@/lib/decisionKinds";
 import { formatExcelDate } from "@/lib/format";
+import { suggestionOf, type Suggestion } from "@/lib/suggestion";
 import {
   Anomaly,
   DatasetRow,
@@ -490,13 +492,19 @@ export function DatasetPreview({
     }
     return editable;
   }
-  /** Valeur proposée par le détecteur (ex. texte sans balises HTML), pré-remplie dans la cellule. */
-  function suggestionOf(idx: number, col: string): string | undefined {
+  /** « Suggestion à vérifier » de la cellule : jamais pré-remplie, reprise seulement par un clic de l'agent. */
+  function cellSuggestion(idx: number, col: string): Suggestion | undefined {
     const mark = marks.get(idx);
-    const hit = mark ? pendingOf(mark).find((a) => a.column_name === col && typeof a.extra?.suggested === "string") : undefined;
-    return hit ? String(hit.extra?.suggested) : undefined;
+    for (const a of mark ? pendingOf(mark) : []) {
+      if (a.column_name !== col) continue;
+      const hit = suggestionOf(a);
+      if (hit?.applicable) return hit;
+    }
+    return undefined;
   }
-  const draftOf = (idx: number, col: string) => (drafts[draftKey(idx, col)] ?? suggestionOf(idx, col) ?? "").trim();
+  const takeSuggestion = (idx: number, col: string, value: string) =>
+    setDrafts((prev) => ({ ...prev, [draftKey(idx, col)]: value }));
+  const draftOf = (idx: number, col: string) => (drafts[draftKey(idx, col)] ?? "").trim();
   const missingEmpty = (idx: number, mark: Mark) =>
     [...editableOf(mark).entries()].some(([col, kind]) => kind === "missing" && !draftOf(idx, col));
   const hasDraft = (idx: number, mark: Mark) => [...editableOf(mark).keys()].some((col) => draftOf(idx, col) !== "");
@@ -1282,13 +1290,22 @@ export function DatasetPreview({
                         }`}
                       >
                         {kind === "missing" ? (
-                          <input
-                            value={drafts[key] ?? ""}
-                            onChange={(e) => setDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
-                            placeholder="Valeur manquante"
-                            aria-label={`Valeur manquante, ligne ${idx + 1}, colonne ${col}`}
-                            className={`${smallInput} w-32 font-normal`}
-                          />
+                          <span className="inline-flex flex-col gap-0.5">
+                            <input
+                              value={drafts[key] ?? ""}
+                              onChange={(e) => setDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
+                              placeholder="Valeur manquante"
+                              aria-label={`Valeur manquante, ligne ${idx + 1}, colonne ${col}`}
+                              className={`${smallInput} w-32 font-normal`}
+                            />
+                            {cellSuggestion(idx, col) ? (
+                              <SuggestionBox
+                                compact
+                                suggestion={cellSuggestion(idx, col)!}
+                                onUse={(v) => takeSuggestion(idx, col, v)}
+                              />
+                            ) : null}
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-2">
                             {value == null ? (
@@ -1299,7 +1316,7 @@ export function DatasetPreview({
                             {kind === "value" ? (
                               <span className="inline-flex flex-col gap-0.5">
                                 <input
-                                  value={drafts[key] ?? suggestionOf(idx, col) ?? ""}
+                                  value={drafts[key] ?? ""}
                                   onChange={(e) => {
                                     const text = e.target.value;
                                     setDrafts((prev) => ({ ...prev, [key]: text }));
@@ -1314,6 +1331,16 @@ export function DatasetPreview({
                                   aria-describedby={fieldErrors[key] ? `err-${idx}-${col}` : undefined}
                                   className={`${smallInput} w-32 font-normal ${fieldErrors[key] ? "border-danger ring-1 ring-danger" : ""}`}
                                 />
+                                {cellSuggestion(idx, col) ? (
+                                  <SuggestionBox
+                                    compact
+                                    suggestion={cellSuggestion(idx, col)!}
+                                    onUse={(v) => {
+                                      takeSuggestion(idx, col, v);
+                                      if (fieldErrors[key]) setRowErrors([idx], {});
+                                    }}
+                                  />
+                                ) : null}
                                 {fieldErrors[key] ? (
                                   <span
                                     id={`err-${idx}-${col}`}
