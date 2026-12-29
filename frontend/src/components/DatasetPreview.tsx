@@ -17,7 +17,13 @@ import {
   rowGroupOf,
   statusOf,
 } from "@/lib/caseStatus";
-import { EMPTY_VALUE_MESSAGE, VALUE_CATEGORIES, correctedValueError, isObviousCategory } from "@/lib/decisionKinds";
+import {
+  EMPTY_VALUE_MESSAGE,
+  VALUE_CATEGORIES,
+  correctedValueError,
+  correctedValueToSend,
+  isObviousCategory,
+} from "@/lib/decisionKinds";
 import { formatExcelDate } from "@/lib/format";
 import { suggestionOf, type Suggestion } from "@/lib/suggestion";
 import {
@@ -603,7 +609,7 @@ export function DatasetPreview({
           anomaly_id: a.id,
           decision,
           comment: comment || undefined,
-          corrected_value: decision === "approve" && value ? value : undefined,
+          corrected_value: decision === "approve" && value ? correctedValueToSend(a.category, value) : undefined,
           decided_by: "agent_humain",
           apply_to_column: false,
         });
@@ -707,7 +713,7 @@ export function DatasetPreview({
         anomaly_id: a.id,
         decision,
         comment: auto,
-        corrected_value: value || undefined,
+        corrected_value: value ? correctedValueToSend(a.category, value) : undefined,
         decided_by: "agent_humain",
         apply_to_column: false,
       });
@@ -789,7 +795,7 @@ export function DatasetPreview({
         inputs.push({
           anomaly_id: a.id,
           decision: "approve",
-          corrected_value: draftOf(idx, a.column_name),
+          corrected_value: correctedValueToSend(a.category, draftOf(idx, a.column_name)),
           decided_by: "agent_humain",
         });
       }
@@ -1325,7 +1331,7 @@ export function DatasetPreview({
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter" && valueMode && canAct) applyRow(idx);
                                   }}
-                                  placeholder={selected === "invalid_date" ? "AAAA-MM-JJ" : "Valeur corrigée"}
+                                  placeholder={selected === "invalid_date" ? "ex. 2026-11-30 ou 30/11/2026" : "Valeur corrigée"}
                                   aria-label={`Valeur corrigée, ligne ${idx + 1}, colonne ${col}`}
                                   aria-invalid={fieldErrors[key] ? true : undefined}
                                   aria-describedby={fieldErrors[key] ? `err-${idx}-${col}` : undefined}

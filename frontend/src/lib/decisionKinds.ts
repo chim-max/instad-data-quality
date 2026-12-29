@@ -29,12 +29,35 @@ export function isCalendarDate(text: string): boolean {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
+/**
+ * Date saisie à la main, ramenée au format AAAA-MM-JJ ; null si ce n'est pas une vraie date.
+ * Acceptés : AAAA-MM-JJ, AAAA/MM/JJ, AAAA.MM.JJ, et JJ/MM/AAAA, JJ-MM-AAAA, JJ.MM.AAAA (jour d'abord).
+ */
+export function toIsoDate(value: string): string | null {
+  const text = value.trim();
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(text);
+  let parts: [string, string, string] | null = m ? [m[1], m[2], m[3]] : null;
+  if (!parts) {
+    m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(text);
+    parts = m ? [m[3], m[2], m[1]] : null;
+  }
+  if (!parts) return null;
+  const iso = `${parts[0]}-${parts[1].padStart(2, "0")}-${parts[2].padStart(2, "0")}`;
+  return isCalendarDate(iso) ? iso : null;
+}
+
+/** Valeur envoyée au serveur : une date corrigée part toujours au format AAAA-MM-JJ. */
+export function correctedValueToSend(category: string, value: string): string {
+  if (category !== "invalid_date") return value;
+  return toIsoDate(value) ?? value;
+}
+
 /** Erreur de la valeur saisie pour une catégorie « valeur invalide » (null = valeur acceptée). */
 export function correctedValueError(category: string, value: string): string | null {
   const text = value.trim();
   if (!text) return EMPTY_VALUE_MESSAGE;
-  if (category === "invalid_date" && !isCalendarDate(text)) {
-    return "Date invalide : saisissez une vraie date au format AAAA-MM-JJ (ex. 2025-03-14).";
+  if (category === "invalid_date" && !toIsoDate(text)) {
+    return "Date invalide : saisissez une vraie date, par ex. 2025-03-14, 2025/03/14 ou 14/03/2025.";
   }
   if (category === "html_tags" && /<[^>]*>/.test(text)) {
     return "La valeur contient encore des balises HTML.";

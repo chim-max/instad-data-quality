@@ -38,6 +38,7 @@ import { explainAnomaly } from "@/lib/anomalyExplain";
 import { JustificationDialog } from "@/components/JustificationDialog";
 import { SuggestionBox } from "@/components/SuggestionBox";
 import { suggestionOf } from "@/lib/suggestion";
+import { correctedValueToSend } from "@/lib/decisionKinds";
 import {
   STATUS_FILTERS,
   STATUS_LABEL,
@@ -212,7 +213,10 @@ function ValidationPageInner() {
         anomaly_id: selectedAnomaly.id,
         decision,
         comment: comment || undefined,
-        corrected_value: decision === "approve" ? correctedValue.trim() || undefined : undefined,
+        corrected_value:
+          decision === "approve" && correctedValue.trim()
+            ? correctedValueToSend(selectedAnomaly.category, correctedValue.trim())
+            : undefined,
         decided_by: "agent_humain",
         apply_to_column: applyToColumn,
         also_apply: decision === "reject" ? alsoApply : undefined,
